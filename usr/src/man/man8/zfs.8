@@ -31,7 +31,7 @@
 .\" Copyright 2023 RackTop Systems, Inc.
 .\" Copyright 2026 Oxide Computer Company
 .\"
-.Dd January 30, 2026
+.Dd December 9, 2026
 .Dt ZFS 8
 .Os
 .Sh NAME
@@ -3679,6 +3679,14 @@ subcommand, which by default creates a full stream.
 can be used as an alias for
 .Nm zfs Cm receive .
 .Pp
+Receiving a stream requires the
+.Dv PRIV_SYS_FS_IMPORT
+privilege.
+This is a basic privilege that processes hold by default, but it may have been
+removed from a process or from the limit set of a zone.
+See
+.Xr privileges 7 .
+.Pp
 If an incremental stream is received, then the destination file system must
 already exist, and its most recent snapshot must match the incremental stream's
 source.
@@ -4877,6 +4885,7 @@ M       F       /tank/test/modified
 .Xr dfstab 5 ,
 .Xr acl 7 ,
 .Xr attributes 7 ,
+.Xr privileges 7 ,
 .Xr mount 8 ,
 .Xr share 8 ,
 .Xr sharemgr 8 ,

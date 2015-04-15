@@ -21,6 +21,7 @@
 /*
  * Copyright (c) 2003, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2015, Joyent, Inc. All rights reserved.
+ * Copyright 2026 Oxide Computer Company
  *
 INSERT COMMENT
  */
@@ -376,6 +377,11 @@ privilege PRIV_SYS_DEVICES
 	access.
 	Allows a process to open the real console device directly.
 	Allows a process to open devices that have been exclusively opened.
+
+basic privilege PRIV_SYS_FS_IMPORT
+
+	Allows a process to import a potentially untrusted file system,
+	such as by receiving a ZFS send stream.
 
 privilege PRIV_SYS_IPC_CONFIG
 

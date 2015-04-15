@@ -93,6 +93,7 @@ int secpolicy_error_inject(const cred_t *);
 int secpolicy_excl_open(const cred_t *);
 int secpolicy_fs_allowed_mount(const char *);
 int secpolicy_fs_config(const cred_t *, const struct vfs *);
+int secpolicy_fs_import(const cred_t *);
 int secpolicy_fs_linkdir(const cred_t *, const struct vfs *);
 int secpolicy_fs_minfree(const cred_t *, const struct vfs *);
 int secpolicy_fs_mount(cred_t *, vnode_t *, struct vfs *);
