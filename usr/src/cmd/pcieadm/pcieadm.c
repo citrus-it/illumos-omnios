@@ -175,6 +175,17 @@ pcieadm_di_node_is_pci(di_node_t node)
 	return (B_FALSE);
 }
 
+di_node_t
+pcieadm_di_pci_parent(di_node_t node)
+{
+	di_node_t parent = di_parent_node(node);
+
+	if (parent == DI_NODE_NIL || !pcieadm_di_node_is_pci(parent))
+		return (DI_NODE_NIL);
+
+	return (parent);
+}
+
 static int
 pcieadm_di_walk_cb(di_node_t node, void *arg)
 {

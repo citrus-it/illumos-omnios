@@ -34,6 +34,7 @@ typedef struct pcieadm_show_devs {
 	boolean_t *psd_used;
 	uint_t psd_nprint;
 	topo_hdl_t *psd_topo;
+	boolean_t psd_parse;
 } pcieadm_show_devs_t;
 
 typedef enum pcieadm_show_devs_otype {
@@ -46,6 +47,8 @@ typedef enum pcieadm_show_devs_otype {
 	PCIEADM_SDO_BDF_BUS,
 	PCIEADM_SDO_BDF_DEV,
 	PCIEADM_SDO_BDF_FUNC,
+	PCIEADM_SDO_TREE,
+	PCIEADM_SDO_PARENT,
 	PCIEADM_SDO_DRIVER,
 	PCIEADM_SDO_INSTANCE,
 	PCIEADM_SDO_INSTNUM,
@@ -92,6 +95,11 @@ typedef struct pcieadm_show_devs_ofmt {
 	char *psdo_ap;
 	char *psdo_ctlap;
 	char *psdo_loc;
+	uint_t psdo_depth;
+	boolean_t psdo_parent;
+	uint_t psdo_pbus;
+	uint_t psdo_pdev;
+	uint_t psdo_pfunc;
 } pcieadm_show_devs_ofmt_t;
 
 static uint_t
@@ -142,6 +150,20 @@ pcieadm_show_devs_ofmt_cb(ofmt_arg_t *ofarg, char *buf, uint_t buflen)
 	case PCIEADM_SDO_BDF:
 		ret = snprintf(buf, buflen, "%x/%x/%x", psdo->psdo_bus,
 		    psdo->psdo_dev, psdo->psdo_func);
+		break;
+	case PCIEADM_SDO_TREE:
+		ret = snprintf(buf, buflen, "%*s%x/%x/%x",
+		    (int)(psdo->psdo_depth * 2), "", psdo->psdo_bus,
+		    psdo->psdo_dev, psdo->psdo_func);
+		break;
+	case PCIEADM_SDO_PARENT:
+		if (!psdo->psdo_parent) {
+			ret = strlcat(buf, "--", buflen);
+		} else {
+			ret = snprintf(buf, buflen, "%x/%x/%x",
+			    psdo->psdo_pbus, psdo->psdo_pdev,
+			    psdo->psdo_pfunc);
+		}
 		break;
 	case PCIEADM_SDO_BDF_BUS:
 		ret = snprintf(buf, buflen, "%x", psdo->psdo_bus);
@@ -338,6 +360,9 @@ pcieadm_show_devs_ofmt_cb(ofmt_arg_t *ofarg, char *buf, uint_t buflen)
 static const char *pcieadm_show_dev_fields = "bdf,type,instance,device";
 static const char *pcieadm_show_dev_speeds =
 	"bdf,driver,maxspeed,curspeed,maxwidth,curwidth,supspeeds";
+static const char *pcieadm_show_dev_tree_fields = "tree,type,instance,device";
+static const char *pcieadm_show_dev_tree_speeds =
+	"tree,driver,maxspeed,curspeed,maxwidth,curwidth,supspeeds";
 static const ofmt_field_t pcieadm_show_dev_ofmt[] = {
 	{ "VID", 6, PCIEADM_SDO_VID, pcieadm_show_devs_ofmt_cb },
 	{ "DID", 6, PCIEADM_SDO_DID, pcieadm_show_devs_ofmt_cb },
@@ -357,6 +382,8 @@ static const ofmt_field_t pcieadm_show_dev_ofmt[] = {
 	{ "BUS", 4, PCIEADM_SDO_BDF_BUS, pcieadm_show_devs_ofmt_cb },
 	{ "DEV", 4, PCIEADM_SDO_BDF_DEV, pcieadm_show_devs_ofmt_cb },
 	{ "FUNC", 4, PCIEADM_SDO_BDF_FUNC, pcieadm_show_devs_ofmt_cb },
+	{ "TREE", 16, PCIEADM_SDO_TREE, pcieadm_show_devs_ofmt_cb },
+	{ "PARENT", 8, PCIEADM_SDO_PARENT, pcieadm_show_devs_ofmt_cb },
 	{ "MAXSPEED", 10, PCIEADM_SDO_MAXSPEED, pcieadm_show_devs_ofmt_cb },
 	{ "MAXWIDTH", 10, PCIEADM_SDO_MAXWIDTH, pcieadm_show_devs_ofmt_cb },
 	{ "CURSPEED", 10, PCIEADM_SDO_CURSPEED, pcieadm_show_devs_ofmt_cb },
@@ -375,6 +402,8 @@ static const ofmt_field_t pcieadm_show_dev_ofmt[] = {
  */
 static const char *pcieadm_show_dev_loc =
 	"bdf,instance,location,slotno,ap,ctlap";
+static const char *pcieadm_show_dev_tree_loc =
+	"tree,instance,location,slotno,ap,ctlap";
 static const ofmt_field_t pcieadm_show_dev_loc_ofmt[] = {
 	{ "VID", 6, PCIEADM_SDO_VID, pcieadm_show_devs_ofmt_cb },
 	{ "DID", 6, PCIEADM_SDO_DID, pcieadm_show_devs_ofmt_cb },
@@ -394,6 +423,8 @@ static const ofmt_field_t pcieadm_show_dev_loc_ofmt[] = {
 	{ "BUS", 4, PCIEADM_SDO_BDF_BUS, pcieadm_show_devs_ofmt_cb },
 	{ "DEV", 4, PCIEADM_SDO_BDF_DEV, pcieadm_show_devs_ofmt_cb },
 	{ "FUNC", 4, PCIEADM_SDO_BDF_FUNC, pcieadm_show_devs_ofmt_cb },
+	{ "TREE", 16, PCIEADM_SDO_TREE, pcieadm_show_devs_ofmt_cb },
+	{ "PARENT", 8, PCIEADM_SDO_PARENT, pcieadm_show_devs_ofmt_cb },
 	{ "MAXSPEED", 10, PCIEADM_SDO_MAXSPEED, pcieadm_show_devs_ofmt_cb },
 	{ "MAXWIDTH", 10, PCIEADM_SDO_MAXWIDTH, pcieadm_show_devs_ofmt_cb },
 	{ "CURSPEED", 10, PCIEADM_SDO_CURSPEED, pcieadm_show_devs_ofmt_cb },
@@ -664,6 +695,7 @@ pcieadm_show_devs_walk_cb(di_node_t node, void *arg)
 	char venstr[64], devstr[64], subvenstr[64], subsysstr[64];
 	pcieadm_show_devs_ofmt_t oarg;
 	pcidb_hdl_t *pcidb = psd->psd_pia->pia_pcidb;
+	di_node_t parent;
 
 	bzero(&oarg, sizeof (oarg));
 
@@ -686,6 +718,29 @@ pcieadm_show_devs_walk_cb(di_node_t node, void *arg)
 
 	if (oarg.psdo_func != 0 && !psd->psd_funcs) {
 		goto done;
+	}
+
+	parent = pcieadm_di_pci_parent(node);
+	if (parent != DI_NODE_NIL) {
+		int *pregs;
+
+		if (di_prop_lookup_ints(DDI_DEV_T_ANY, parent, "reg",
+		    &pregs) > 0) {
+			oarg.psdo_parent = B_TRUE;
+			oarg.psdo_pbus = PCI_REG_BUS_G(pregs[0]);
+			oarg.psdo_pdev = PCI_REG_DEV_G(pregs[0]);
+			oarg.psdo_pfunc = PCI_REG_FUNC_G(pregs[0]);
+		}
+	}
+
+	/*
+	 * The tree field is not indented in parsable output.
+	 */
+	if (!psd->psd_parse) {
+		for (di_node_t p = parent; p != DI_NODE_NIL;
+		    p = pcieadm_di_pci_parent(p)) {
+			oarg.psdo_depth++;
+		}
 	}
 
 	oarg.psdo_driver = di_driver_name(node);
@@ -878,8 +933,8 @@ done:
 void
 pcieadm_show_devs_usage(FILE *f)
 {
-	(void) fprintf(f, "\tshow-devs\t[-F] [-H] [-s | -o field[,...] [-p]] "
-	    "[filter...]\n");
+	(void) fprintf(f, "\tshow-devs\t[-F | -t] [-H] [-L | -s] "
+	    "[-o field[,...] [-p]] [filter...]\n");
 }
 
 static void
@@ -894,8 +949,8 @@ pcieadm_show_devs_help(const char *fmt, ...)
 		(void) fprintf(stderr, "\n");
 	}
 
-	(void) fprintf(stderr, "Usage:  %s show-devs [-F] [-H] [-L | -s ] [-o "
-	    "field[,...] [-p]] [filter...]\n", pcieadm_progname);
+	(void) fprintf(stderr, "Usage:  %s show-devs [-F | -t] [-H] [-L | -s] "
+	    "[-o field[,...] [-p]] [filter...]\n", pcieadm_progname);
 
 	(void) fprintf(stderr, "\nList PCI devices and functions in the "
 	    "system. Each <filter> selects a set\nof devices to show and "
@@ -905,7 +960,8 @@ pcieadm_show_devs_help(const char *fmt, ...)
 	    "\t-H\t\tomit the column header\n"
 	    "\t-o field\toutput fields to print\n"
 	    "\t-p\t\tparsable output (requires -o)\n"
-	    "\t-s\t\tlist speeds and widths\n\n"
+	    "\t-s\t\tlist speeds and widths\n"
+	    "\t-t\t\tshow the tree field in place of bdf by default\n\n"
 	    "The following fields are supported:\n"
 	    "\tvid\t\tthe PCI vendor ID in hex\n"
 	    "\tdid\t\tthe PCI device ID in hex\n"
@@ -924,6 +980,8 @@ pcieadm_show_devs_help(const char *fmt, ...)
 	    "\tbus\t\tthe PCI bus number of the device in hex\n"
 	    "\tdev\t\tthe PCI device number of the device in hex\n"
 	    "\tfunc\t\tthe PCI function number of the device in hex\n"
+	    "\ttree\t\tthe bdf, indented to show the PCI hierarchy\n"
+	    "\tparent\t\tthe bdf of the device's parent bridge, if any\n"
 	    "\ttype\t\ta string describing the PCIe generation and width\n"
 	    "\tmaxspeed\tthe maximum supported PCIe speed of the device\n"
 	    "\tcurspeed\tthe current PCIe speed of the device\n"
@@ -950,12 +1008,13 @@ pcieadm_show_devs(pcieadm_t *pcip, int argc, char *argv[])
 	boolean_t parse = B_FALSE;
 	boolean_t speeds = B_FALSE;
 	boolean_t loc = B_FALSE;
+	boolean_t tree = B_FALSE;
 
 	bzero(&psd, sizeof (psd));
 	psd.psd_pia = pcip;
 	psd.psd_funcs = B_TRUE;
 
-	while ((c = getopt(argc, argv, ":FHLo:ps")) != -1) {
+	while ((c = getopt(argc, argv, ":FHLo:pst")) != -1) {
 		switch (c) {
 		case 'F':
 			psd.psd_funcs = B_FALSE;
@@ -971,10 +1030,14 @@ pcieadm_show_devs(pcieadm_t *pcip, int argc, char *argv[])
 			break;
 		case 'p':
 			parse = B_TRUE;
+			psd.psd_parse = B_TRUE;
 			flags |= OFMT_PARSABLE;
 			break;
 		case 's':
 			speeds = B_TRUE;
+			break;
+		case 't':
+			tree = B_TRUE;
 			break;
 		case ':':
 			pcieadm_show_devs_help("option -%c requires an "
@@ -998,13 +1061,24 @@ pcieadm_show_devs(pcieadm_t *pcip, int argc, char *argv[])
 		errx(EXIT_USAGE, "-s cannot be used with with -o");
 	}
 
+	if (fields != NULL && tree) {
+		errx(EXIT_USAGE, "-t cannot be used with -o");
+	}
+
+	if (!psd.psd_funcs && tree) {
+		errx(EXIT_USAGE, "-F and -t cannot both be used");
+	}
+
 	if (fields == NULL) {
 		if (speeds) {
-			fields = pcieadm_show_dev_speeds;
+			fields = tree ? pcieadm_show_dev_tree_speeds :
+			    pcieadm_show_dev_speeds;
 		} else if (loc) {
-			fields = pcieadm_show_dev_loc;
+			fields = tree ? pcieadm_show_dev_tree_loc :
+			    pcieadm_show_dev_loc;
 		} else {
-			fields = pcieadm_show_dev_fields;
+			fields = tree ? pcieadm_show_dev_tree_fields :
+			    pcieadm_show_dev_fields;
 		}
 	}
 
