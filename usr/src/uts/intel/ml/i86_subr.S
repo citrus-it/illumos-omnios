@@ -24,6 +24,7 @@
  * Copyright 2014 Nexenta Systems, Inc.  All rights reserved.
  * Copyright (c) 2014 by Delphix. All rights reserved.
  * Copyright 2019 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -291,8 +292,21 @@ catch_fault:
 	ret
 	SET_SIZE(__cpuid_insn)
 
+	/*
+	 * The micro-architectural state flush is done here, ahead of the
+	 * MONITOR, rather than in i86_mwait(). AMD requires this ordering for
+	 * TSA since a VERW executed between MONITOR and MWAIT may prevent the
+	 * processor from entering low-power states. Every i86_mwait() call is
+	 * paired with a preceding i86_monitor() in the same idle pass, so
+	 * this placement also satisfies the flush-before-idle requirement of
+	 * the Intel MDS mitigation, although stores made between here and
+	 * the MWAIT (the idle-enter callbacks, or an interrupt taken while
+	 * waiting) are not flushed before the CPU parks. See the TSA section
+	 * of the big theory statement in cpuid.c.
+	 */
 	ENTRY_NP(i86_monitor)
 	pushq	%rbp
+	call	x86_md_clear
 	movq	%rsp, %rbp
 	movq	%rdi, %rax		/* addr */
 	movq	%rsi, %rcx		/* extensions */
@@ -305,7 +319,6 @@ catch_fault:
 
 	ENTRY_NP(i86_mwait)
 	pushq	%rbp
-	call	x86_md_clear
 	movq	%rsp, %rbp
 	movq	%rdi, %rax		/* data */
 	movq	%rsi, %rcx		/* extensions */

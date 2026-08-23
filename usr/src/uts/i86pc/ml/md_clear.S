@@ -11,6 +11,7 @@
 
 /*
  * Copyright 2019 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <sys/asm_linkage.h>
@@ -18,10 +19,15 @@
 /*
  * This ASM file contains various routines that are designed to flush
  * microarchitectural buffer state as part of dealing with the
- * microarchitectural data sampling (MDS) vulnerabilities.
+ * microarchitectural data sampling (MDS) vulnerabilities on Intel and the
+ * transient scheduler attacks (TSA) on AMD. In both cases the
+ * flush is performed with the memory form of the VERW instruction, whose
+ * behaviour is extended by microcode. On AMD the extended behaviour is only
+ * present when VERW is executed at CPL0.
  *
  * These are called from various points in the system ranging from interrupts,
- * before going idle, to returning from system calls. This means the following
+ * before going idle (including ahead of MONITOR), to returning from system
+ * calls, and before entering a guest with VMRUN. This means the following
  * is true about the state of the system:
  *
  *  o All register state is precious, we must not change register state upon
@@ -44,9 +50,9 @@
  */
 
 	/*
-	 * By default, x86_md_clear is disabled until the system determines that
-	 * it both needs MDS related mitigations and we have microcode that
-	 * provides the needed functionality.
+	 * By default, x86_md_clear is disabled until the system determines
+	 * that it both needs MDS or TSA related mitigations and we have
+	 * microcode that provides the needed functionality.
 	 *
 	 * The VERW instruction clobbers flags which is why it's important that
 	 * we save and restore them here.

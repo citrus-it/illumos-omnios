@@ -32,7 +32,7 @@
  * Copyright 2012 Hans Rosenfeld <rosenfeld@grumpf.hope-2000.org>
  * Copyright 2014 Josef 'Jeff' Sipek <jeffpc@josefsipek.net>
  * Copyright 2018 Nexenta Systems, Inc.
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  * Copyright 2024 MNX Cloud, Inc.
  * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
@@ -281,11 +281,16 @@ extern "C" {
 #define	CPUID_AMD_8X21_EAX_NO_SMMCTL	(1 << 9) /* No SMM_CTL MSR */
 #define	CPUID_AMD_8X21_EAX_AIBRS	(1 << 8) /* Automatic IBRS */
 #define	CPUID_AMD_8X21_EAX_UAI		(1 << 7) /* Upper Address Ignore */
+#define	CPUID_AMD_8X21_EAX_VERW_CLEAR	(1 << 5) /* VERW clears TSA state */
 #define	CPUID_AMD_8X21_EAX_SMM_PGLK	(1 << 3) /* SMM Page config lock */
 #define	CPUID_AMD_8X21_EAX_LFENCE_SER	(1 << 2) /* LFENCE is dispatch serial */
 #define	CPUID_AMD_8X21_EAX_NO_NDBP	(1 << 0) /* No nested data #BP */
 
 #define	CPUID_AMD_8X21_EBX_MPS(r)	bitx32(11, 0) /* MCU Patch size x 16B */
+
+#define	CPUID_AMD_8X21_ECX_TSA_FILL_NO	(1 << 7) /* Not affected by TSA-FILL */
+#define	CPUID_AMD_8X21_ECX_TSA_L1_NO	(1 << 2) /* Not affected by TSA-L1 */
+#define	CPUID_AMD_8X21_ECX_TSA_SQ_NO	(1 << 1) /* Not affected by TSA-SQ */
 
 /*
  * AMD Extended Performance Monitoring and Debug -- 0x8000_0022
@@ -1001,6 +1006,10 @@ extern "C" {
 #define	X86FSET_PBRSB_NO	111
 #define	X86FSET_BHI_NO		112
 #define	X86FSET_BHI_CTRL	113
+#define	X86FSET_VERW_CLEAR	114
+#define	X86FSET_TSA_SQ_NO	115
+#define	X86FSET_TSA_L1_NO	116
+#define	X86FSET_TSA_FILL_NO	117
 
 /*
  * Intel Deep C-State invariant TSC in leaf 0x80000007.
@@ -1706,7 +1715,7 @@ typedef enum x86_uarchrev {
 
 #if defined(_KERNEL) || defined(_KMEMUSER)
 
-#define	NUM_X86_FEATURES	114
+#define	NUM_X86_FEATURES	118
 extern uchar_t x86_featureset[];
 
 extern void free_x86_featureset(void *featureset);

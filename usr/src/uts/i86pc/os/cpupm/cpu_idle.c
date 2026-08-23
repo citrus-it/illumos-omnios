@@ -28,7 +28,7 @@
  */
 /*
  * Copyright 2019 Joyent, Inc.
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
 
@@ -365,10 +365,10 @@ acpi_io_idle(uint32_t address)
 
 	/*
 	 * The following call will cause us to halt which will cause the store
-	 * buffer to be repartitioned, potentially exposing us to the Intel CPU
-	 * vulnerability MDS. As such, we need to explicitly call that here.
-	 * The other idle methods do this automatically as part of the
-	 * implementation of i86_mwait().
+	 * buffer to be repartitioned, potentially exposing us to the Intel
+	 * MDS vulnerability, or to AMD TSA-SQ. As such, we need to explicitly
+	 * call that here. The other idle methods do this automatically as
+	 * part of the implementation of i86_monitor().
 	 */
 	x86_md_clear();
 	(void) cpu_acpi_read_port(address, &value, 8);

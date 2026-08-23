@@ -38,7 +38,7 @@
 
 /*
  * Copyright 2019 Joyent, Inc.
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <sys/asm_linkage.h>
@@ -112,6 +112,12 @@ ENTRY_NP(svm_launch)
 	movq	SCTX_RDI(%rsi), %rdi
 	movq	SCTX_RSI(%rsi), %rsi	/* %rsi must be restored last */
 
+	/*
+	 * Flush micro-architectural state ahead of entering the guest to
+	 * mitigate the AMD transient scheduler attacks (TSA). This preserves
+	 * all register and flag state.
+	 */
+	call	x86_md_clear
 
 	/*
 	 * We are under the protection of a cleared GIF here, re-enable the

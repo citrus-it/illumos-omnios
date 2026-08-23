@@ -24,7 +24,7 @@
  * Copyright 2013 Nexenta Systems, Inc. All rights reserved.
  * Copyright 2014 Josef "Jeff" Sipek <jeffpc@josefsipek.net>
  * Copyright 2020 Joyent, Inc.
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  * Copyright 2024 MNX Cloud, Inc.
  * Copyright 2025 Edgecast Cloud LLC.
  */
@@ -1123,6 +1123,7 @@
  *   - L1 Terminal Fault (L1TF)
  *   - Microarchitectural Data Sampling (MDS)
  *   - Register File Data Sampling (RFDS)
+ *   - Transient Scheduler Attacks (TSA)
  *
  * Each of these requires different sets of mitigations and has different attack
  * surfaces. For the most part, this discussion is about protecting the kernel
@@ -1498,6 +1499,76 @@
  * unfortunate feature in a number of ways, and taking the opportunity to
  * finally be able to turn it off is likely to be of benefit in the future.
  *
+ * TRANSIENT SCHEDULER ATTACKS (TSA)
+ *
+ * TSA is a family of speculative side channels on AMD processors, stemming
+ * from what AMD terms the 'false completion' of a load. When the hardware
+ * expects a load to complete quickly but it cannot, dependent operations may
+ * be scheduled before the false completion is detected. The stale data that
+ * such operations observe is never architecturally consumed and does not
+ * update any cache or TLB state, but it can influence the timing of other
+ * instructions in a way that an attacker can detect. There are three
+ * variants, named for the source of the stale data:
+ *
+ *  - TSA-L1: stale data comes from the L1 data cache when a load wrongly
+ *    matches another entry's linear-address-based microtag. This can leak
+ *    data across any boundary (kernel to user, hypervisor to guest, and
+ *    between processes or guests), but not between SMT threads.
+ *
+ *  - TSA-SQ: stale data comes from an older store occupying the matching
+ *    store queue entry when a load's store-to-load-forwarding check cannot
+ *    complete in time. This can realistically leak kernel data to user
+ *    processes. It does not leak across SMT threads directly, but older
+ *    stores from a thread that has gone idle may become visible to its
+ *    sibling.
+ *
+ *  - TSA-FILL: stale data comes from an L1 entry allocated by a data fill
+ *    that has not yet completed. Its scope is similar to TSA-L1. It may
+ *    additionally leak between SMT threads, although AMD's analysis is that
+ *    this is unrealistic outside of cooperating parties such as a covert
+ *    channel.
+ *
+ * Family 0x19 processors are affected by TSA-L1 and TSA-SQ. Affected family
+ * 0x1a processors are additionally affected by TSA-FILL. Older processors
+ * are not affected, but do not enumerate that fact. Individual variants may
+ * be marked fixed via the leaf 0x8000_0021 %ecx bits TSA_SQ_NO, TSA_L1_NO
+ * and TSA_FILL_NO.
+ *
+ * With updated microcode, the memory form of the VERW instruction, executed
+ * at CPL0, flushes the structures involved in TSA. This is the same
+ * instruction that the Intel MDS mitigation uses and we reuse the same
+ * mechanism. When mitigation is required, we patch the first byte of
+ * x86_md_clear() so that its VERW sequence runs whenever we return to user
+ * mode or are about to idle the CPU, the latter addressing the TSA-SQ
+ * sibling-idle case above. Two additional points do not arise for MDS:
+ *
+ *  - AMD requires the flush to be executed before MONITOR for it not to
+ *    interfere with entry into low-power states, so it lives in
+ *    i86_monitor() rather than between MONITOR and MWAIT in i86_mwait().
+ *    Kernel stores made between that flush and the MWAIT itself (the
+ *    idle-enter callbacks, or an interrupt taken while waiting) are not
+ *    flushed until the CPU next wakes. A window of this nature is
+ *    inherent since interrupts remain enabled up to the MWAIT.
+ *
+ *  - The hypervisor-to-guest boundary is covered by a call in svm_launch()
+ *    immediately before VMRUN.
+ *
+ * Whether the loaded microcode implements the VERW behaviour is not directly
+ * enumerated on family 0x19. There, the VERW_CLEAR bit in leaf 0x8000_0021
+ * %eax is defined for hypervisors to synthesise for their guests, and on
+ * bare metal we must instead compare the microcode patch level against the
+ * table in cpuid_amd_tsa_fwrev[]. Family 0x1a microcode does set VERW_CLEAR
+ * itself, so no table entries are needed there. Without such microcode on an
+ * affected processor there is no mitigation available, and x86_md_clear() is
+ * left unpatched since the unmodified architectural behaviour of VERW
+ * provides no protection.
+ *
+ * Unlike MDS, no SMT exclusion is required. TSA-L1 and TSA-SQ do not leak
+ * across SMT threads (the idle case is handled as described), and AMD does
+ * not recommend further mitigation for TSA-FILL's theoretical cross-thread
+ * leakage. The overall decision is recorded in x86_tsa_mitigation and the
+ * mitigation may be disabled by setting x86_disable_tsa.
+ *
  * SUMMARY
  *
  * The following table attempts to summarize the mitigations for various issues
@@ -1515,6 +1586,8 @@
  *  - TAA: x86_md_clear and disabling SMT OR microcode and disabling TSX
  *  - RFDS: microcode with x86_md_clear if RFDS_CLEAR set and RFDS_NO not.
  *  - BHI: software sequence, and use of BHI_DIS_S if microcode has it.
+ *  - TSA: x86_md_clear, requires microcode, also used before MONITOR and
+ *    VMRUN.
  *
  * The following table indicates the x86 feature set bits that indicate that a
  * given problem has been solved or a notable feature is present:
@@ -1524,6 +1597,7 @@
  *  - TAA_NO: TAA
  *  - RFDS_NO: RFDS
  *  - BHI_NO: BHI
+ *  - TSA_SQ_NO, TSA_L1_NO, TSA_FILL_NO: the corresponding TSA variants
  */
 
 #include <sys/types.h>
@@ -1593,6 +1667,25 @@ typedef enum {
 
 uint_t x86_disable_taa = 0;
 static x86_taa_mitigation_t x86_taa_mitigation = X86_TAA_NOTHING;
+
+/*
+ * The mitigation status for TSA:
+ * X86_TSA_HW_MITIGATED -- the processor is not affected, either inherently
+ *     or as shown by the TSA_*_NO bits
+ * X86_TSA_DISABLED -- mitigation disabled via x86_disable_tsa
+ * X86_TSA_NO_MICROCODE -- processor is affected, but the microcode-backed
+ *     VERW behaviour is not available and there is nothing we can do
+ * X86_TSA_VERW -- mitigated by flushing state via x86_md_clear
+ */
+typedef enum {
+	X86_TSA_HW_MITIGATED,
+	X86_TSA_DISABLED,
+	X86_TSA_NO_MICROCODE,
+	X86_TSA_VERW
+} x86_tsa_mitigation_t;
+
+uint_t x86_disable_tsa = 0;
+static x86_tsa_mitigation_t x86_tsa_mitigation = X86_TSA_HW_MITIGATED;
 
 uint_t pentiumpro_bug4046376;
 
@@ -1712,7 +1805,11 @@ static char *x86_feature_names[NUM_X86_FEATURES] = {
 	"rfds_clear",
 	"pbrsb_no",
 	"bhi_no",
-	"bhi_clear"
+	"bhi_clear",
+	"verw_clear",
+	"tsa_sq_no",
+	"tsa_l1_no",
+	"tsa_fill_no"
 };
 
 boolean_t
@@ -2820,6 +2917,10 @@ spec_uarch_flush_msr(void)
  *   have a processor that is vulnerable to MDS, but is not vulnerable to L1TF
  *   (RDCL_NO is set); or if the CPU is vulnerable to RFDS and indicates VERW
  *   can clear it (RFDS_CLEAR is set).
+ *
+ * On AMD, x86_md_clear is separately used to mitigate TSA (see the TSA section
+ * of the big theory statement). The patch decision below is shared, but the
+ * spec_uarch_flush indirection remains Intel-only.
  */
 void (*spec_uarch_flush)(void) = spec_uarch_flush_noop;
 
@@ -2827,10 +2928,7 @@ static void
 cpuid_update_md_clear(cpu_t *cpu, uchar_t *featureset)
 {
 	struct cpuid_info *cpi = cpu->cpu_m.mcpu_cpi;
-
-	/* Non-Intel doesn't concern us here. */
-	if (cpi->cpi_vendor != X86_VENDOR_Intel)
-		return;
+	boolean_t need_verw = B_FALSE;
 
 	/*
 	 * While RDCL_NO indicates that one of the MDS vulnerabilities (MSBDS)
@@ -2841,11 +2939,24 @@ cpuid_update_md_clear(cpu_t *cpu, uchar_t *featureset)
 	 * We must ALSO check the case of RFDS_NO and if RFDS_CLEAR is set,
 	 * because of the small cases of RFDS.
 	 */
-
-	if ((!is_x86_feature(featureset, X86FSET_MDS_NO) &&
+	if (cpi->cpi_vendor == X86_VENDOR_Intel &&
+	    ((!is_x86_feature(featureset, X86FSET_MDS_NO) &&
 	    is_x86_feature(featureset, X86FSET_MD_CLEAR)) ||
 	    (!is_x86_feature(featureset, X86FSET_RFDS_NO) &&
-	    is_x86_feature(featureset, X86FSET_RFDS_CLEAR))) {
+	    is_x86_feature(featureset, X86FSET_RFDS_CLEAR)))) {
+		need_verw = B_TRUE;
+	}
+
+	/*
+	 * On AMD, the same VERW flush mitigates TSA. cpuid_update_tsa() has
+	 * already made the policy decision by the time we are called.
+	 */
+	if (cpi->cpi_vendor == X86_VENDOR_AMD &&
+	    x86_tsa_mitigation == X86_TSA_VERW) {
+		need_verw = B_TRUE;
+	}
+
+	if (need_verw) {
 		const uint8_t nop = NOP_INSTR;
 		uint8_t *md = (uint8_t *)x86_md_clear;
 
@@ -3339,6 +3450,123 @@ cpuid_apply_tsx(x86_taa_mitigation_t taa, uchar_t *featureset)
 	}
 }
 
+/*
+ * The TSA-affected family 0x19 processors do not indicate that the loaded
+ * microcode implements the extended VERW behaviour via a CPUID bit, and so we
+ * must check the microcode revision against a table of known minimum
+ * revisions, one entry per die. A single global minimum revision is not
+ * possible because each die's patch levels form their own numbering space,
+ * and these spaces interleave numerically. The stepping is required to tell
+ * some dies apart and, unlike the RDSEED table above, several of these models
+ * map only to catch-all chip revisions, so the table is keyed on raw
+ * family/model/stepping instead.
+ *
+ * A processor whose microcode enumerates CPUID_AMD_8X21_EAX_VERW_CLEAR
+ * directly does not need an entry here.
+ */
+static const struct cpuid_tsa_fwrev {
+	uint_t		cft_family;
+	uint_t		cft_model;
+	uint_t		cft_step;
+	uint32_t	cft_minfwrev;
+} cpuid_amd_tsa_fwrev[] = {
+	{ 0x19, 0x01, 0x1, 0x0a0011d7 },
+	{ 0x19, 0x01, 0x2, 0x0a00123b },
+	{ 0x19, 0x08, 0x2, 0x0a00820d },
+	{ 0x19, 0x11, 0x1, 0x0a10114c },
+	{ 0x19, 0x11, 0x2, 0x0a10124c },
+	{ 0x19, 0x18, 0x1, 0x0a108109 },
+	{ 0x19, 0x21, 0x0, 0x0a20102e },
+	{ 0x19, 0x21, 0x2, 0x0a201211 },
+	{ 0x19, 0x44, 0x1, 0x0a404108 },
+	{ 0x19, 0x50, 0x0, 0x0a500012 },
+	{ 0x19, 0x61, 0x2, 0x0a60120a },
+	{ 0x19, 0x74, 0x1, 0x0a704108 },
+	{ 0x19, 0x75, 0x2, 0x0a705208 },
+	{ 0x19, 0x78, 0x0, 0x0a708008 },
+	{ 0x19, 0x7c, 0x0, 0x0a70c008 },
+	{ 0x19, 0xa0, 0x2, 0x0aa00216 },
+};
+
+static boolean_t
+cpuid_amd_tsa_ucode_ok(cpu_t *cpu)
+{
+	struct cpuid_info *cpi = cpu->cpu_m.mcpu_cpi;
+	uint32_t rev = cpu->cpu_m.mcpu_ucode_info->cui_rev;
+
+	ASSERT3U(cpi->cpi_vendor, ==, X86_VENDOR_AMD);
+
+	for (size_t i = 0; i < ARRAY_SIZE(cpuid_amd_tsa_fwrev); i++) {
+		const struct cpuid_tsa_fwrev *cf = &cpuid_amd_tsa_fwrev[i];
+
+		if (cpi->cpi_family == cf->cft_family &&
+		    cpi->cpi_model == cf->cft_model &&
+		    cpi->cpi_step == cf->cft_step &&
+		    rev >= cf->cft_minfwrev) {
+			return (B_TRUE);
+		}
+	}
+
+	return (B_FALSE);
+}
+
+/*
+ * Determine whether we need to mitigate TSA (AMD Transient Scheduler
+ * Attacks), and how. See the TSA section of the big theory statement above.
+ *
+ * This determination is done only on the boot CPU, potentially after loading
+ * updated microcode.
+ */
+static void
+cpuid_update_tsa(cpu_t *cpu, uchar_t *featureset)
+{
+	struct cpuid_info *cpi = cpu->cpu_m.mcpu_cpi;
+	boolean_t vuln;
+
+	VERIFY(cpu->cpu_id == 0);
+
+	if (cpi->cpi_vendor != X86_VENDOR_AMD) {
+		x86_tsa_mitigation = X86_TSA_HW_MITIGATED;
+		return;
+	}
+
+	if (cpi->cpi_family < 0x19) {
+		/*
+		 * Processors prior to family 0x19 are not affected by TSA,
+		 * although they do not enumerate the TSA_*_NO bits.
+		 */
+		vuln = B_FALSE;
+	} else if (cpi->cpi_family == 0x19) {
+		/*
+		 * Family 0x19 processors are affected by TSA-L1 and TSA-SQ.
+		 * They are not affected by TSA-FILL, but do not enumerate
+		 * TSA_FILL_NO, so we do not require it.
+		 */
+		vuln = !(is_x86_feature(featureset, X86FSET_TSA_SQ_NO) &&
+		    is_x86_feature(featureset, X86FSET_TSA_L1_NO));
+	} else {
+		/*
+		 * Affected family 0x1a processors are additionally subject
+		 * to TSA-FILL. Treat this family and anything newer as
+		 * affected unless all three bits are enumerated. AMD has
+		 * indicated that future processors will set these bits where
+		 * appropriate.
+		 */
+		vuln = !(is_x86_feature(featureset, X86FSET_TSA_SQ_NO) &&
+		    is_x86_feature(featureset, X86FSET_TSA_L1_NO) &&
+		    is_x86_feature(featureset, X86FSET_TSA_FILL_NO));
+	}
+
+	if (!vuln)
+		x86_tsa_mitigation = X86_TSA_HW_MITIGATED;
+	else if (x86_disable_tsa != 0)
+		x86_tsa_mitigation = X86_TSA_DISABLED;
+	else if (!is_x86_feature(featureset, X86FSET_VERW_CLEAR))
+		x86_tsa_mitigation = X86_TSA_NO_MICROCODE;
+	else
+		x86_tsa_mitigation = X86_TSA_VERW;
+}
+
 static void
 cpuid_scan_security(cpu_t *cpu, uchar_t *featureset)
 {
@@ -3373,6 +3601,44 @@ cpuid_scan_security(cpu_t *cpu, uchar_t *featureset)
 		    cpi->cpi_xmaxeax >= CPUID_LEAF_EXT_21 &&
 		    (cpi->cpi_extd[0x21].cp_eax & CPUID_AMD_8X21_EAX_AIBRS)) {
 			add_x86_feature(featureset, X86FSET_AUTO_IBRS);
+		}
+
+		/*
+		 * Gather TSA enumeration from leaf 0x8000_0021. The TSA_*_NO
+		 * bits come from hardware. VERW_CLEAR indicates that the
+		 * memory form of VERW flushes the structures involved in TSA.
+		 * Family 0x1a microcode sets it directly and hypervisors may
+		 * synthesise it for guests, but on family 0x19 we must
+		 * synthesise it ourselves from the microcode revision. This
+		 * runs per-CPU, in both cpuid_pass_basic() and
+		 * cpuid_pass_ucode(), so that each CPU's view reflects its
+		 * own loaded microcode. Synthesis is restricted to bare
+		 * metal since under a hypervisor the microcode revision that
+		 * we see cannot be relied upon.
+		 */
+		if (cpi->cpi_vendor == X86_VENDOR_AMD &&
+		    cpi->cpi_xmaxeax >= CPUID_LEAF_EXT_21) {
+			const uint32_t eax = cpi->cpi_extd[0x21].cp_eax;
+			const uint32_t ecx = cpi->cpi_extd[0x21].cp_ecx;
+
+			if ((ecx & CPUID_AMD_8X21_ECX_TSA_SQ_NO) != 0)
+				add_x86_feature(featureset, X86FSET_TSA_SQ_NO);
+			if ((ecx & CPUID_AMD_8X21_ECX_TSA_L1_NO) != 0)
+				add_x86_feature(featureset, X86FSET_TSA_L1_NO);
+			if ((ecx & CPUID_AMD_8X21_ECX_TSA_FILL_NO) != 0) {
+				add_x86_feature(featureset,
+				    X86FSET_TSA_FILL_NO);
+			}
+
+			if ((eax & CPUID_AMD_8X21_EAX_VERW_CLEAR) != 0) {
+				add_x86_feature(featureset,
+				    X86FSET_VERW_CLEAR);
+			} else if (get_hwenv() == HW_NATIVE &&
+			    (CPI_FEATURES_ECX(cpi) & CPUID_INTC_ECX_HV) == 0 &&
+			    cpuid_amd_tsa_ucode_ok(cpu)) {
+				add_x86_feature(featureset,
+				    X86FSET_VERW_CLEAR);
+			}
 		}
 
 	} else if (cpi->cpi_vendor == X86_VENDOR_Intel &&
@@ -3502,8 +3768,8 @@ cpuid_scan_security(cpu_t *cpu, uchar_t *featureset)
 
 	/*
 	 * Go through and initialize various security mechanisms that we should
-	 * only do on a single CPU. This includes Spectre V2, L1TF, MDS, and
-	 * TAA.
+	 * only do on a single CPU. This includes Spectre V2, L1TF, MDS, TAA,
+	 * and TSA.
 	 */
 
 	/*
@@ -3546,8 +3812,14 @@ cpuid_scan_security(cpu_t *cpu, uchar_t *featureset)
 	 */
 
 	/*
+	 * Determine whether we need to mitigate TSA. This must be done before
+	 * cpuid_update_md_clear(), which consumes the result.
+	 */
+	cpuid_update_tsa(cpu, featureset);
+
+	/*
 	 * Update whether or not we need to be taking explicit action against
-	 * MDS or RFDS.
+	 * MDS, RFDS or TSA.
 	 */
 	cpuid_update_md_clear(cpu, featureset);
 
