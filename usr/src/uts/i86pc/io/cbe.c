@@ -26,6 +26,7 @@
 
 /*
  * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <sys/systm.h>
@@ -104,11 +105,11 @@ cbe_fire(caddr_t arg1 __unused, caddr_t arg2 __unused)
 	cyclic_fire(cpu);
 
 	if (cbe_psm_timer_mode != TIMER_ONESHOT && me == 0 && !cross_call) {
-		for (i = 1; i < NCPU; i++) {
-			if (CPU_IN_SET(cbe_enabled, i)) {
-				send_dirint(i, CBE_HIGH_PIL);
-			}
-		}
+		const ulong_t *bv = CPUSET2BV(cbe_enabled);
+
+		i = 0;
+		while ((i = bt_getlowbit(bv, i + 1, max_ncpus - 1)) != -1)
+			send_dirint(i, CBE_HIGH_PIL);
 	}
 
 	if (cross_call) {
