@@ -24,7 +24,7 @@
  * Copyright (c) 2013 by Delphix. All rights reserved.
  * Copyright 2019 Joyent, Inc.
  * Copyright 2022 Racktop Systems, Inc.
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -596,10 +596,10 @@ dtracemdb_status(dtrace_state_t *state, dtrace_status_t *status)
 	int i, j;
 	uint64_t nerrs;
 	uintptr_t addr;
-	int ncpu;
+	processorid_t max_cpuid;
 
-	if (mdb_readvar(&ncpu, "_ncpu") == -1) {
-		mdb_warn("failed to read '_ncpu'");
+	if (mdb_readvar(&max_cpuid, "max_cpuid") == -1) {
+		mdb_warn("failed to read 'max_cpuid'");
 		return (DCMD_ERR);
 	}
 
@@ -618,7 +618,7 @@ dtracemdb_status(dtrace_state_t *state, dtrace_status_t *status)
 	nerrs = state->dts_errors;
 	dstate = &state->dts_vstate.dtvs_dynvars;
 
-	for (i = 0; i < ncpu; i++) {
+	for (i = 0; i <= max_cpuid; i++) {
 		dtrace_dstate_percpu_t dcpu;
 		dtrace_buffer_t buf;
 
