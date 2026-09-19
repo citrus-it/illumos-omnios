@@ -22,6 +22,7 @@
 /*
  * Copyright 2004 Sun Microsystems, Inc.  All rights reserved.
  * Use is subject to license terms.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <assert.h>
@@ -142,7 +143,8 @@ get_prop(const scf_instance_t *inst, scf_snapshot_t *snap,
  * snap snapshot.  In the first case, the target instance's running
  * snapshot will be used.  In any case, if the property or its group
  * can't be found, the "editing" snapshot will be checked.  Multiple
- * values will be separated by sep.
+ * values will be separated by sep.  If quote is set, shell
+ * metacharacters in the values are escaped.
  *
  * On error, non-zero is returned, and *retstr is set to an error
  * string.
@@ -151,7 +153,7 @@ get_prop(const scf_instance_t *inst, scf_snapshot_t *snap,
  */
 static int
 get_prop_val_str(const scf_instance_t *inst, scf_snapshot_t *snap,
-    const char *prop_spec, char sep, char **retstr)
+    const char *prop_spec, char sep, boolean_t quote, char **retstr)
 {
 	scf_handle_t *h = scf_instance_handle(inst);
 	scf_scope_t *scope = NULL;
@@ -264,11 +266,13 @@ get_prop_val_str(const scf_instance_t *inst, scf_snapshot_t *snap,
 	if (str == NULL)
 		goto err;
 
-	qstr = quote_for_shell(str);
-	free(str);
-	str = qstr;
-	if (qstr == NULL)
-		goto err;
+	if (quote) {
+		qstr = quote_for_shell(str);
+		free(str);
+		str = qstr;
+		if (qstr == NULL)
+			goto err;
+	}
 
 	strl = strlen(str);
 
@@ -284,13 +288,15 @@ get_prop_val_str(const scf_instance_t *inst, scf_snapshot_t *snap,
 			free(str);
 			goto err;
 		}
-		qnv = quote_for_shell(nv);
-		free(nv);
-		if (qnv == NULL) {
-			free(str);
-			goto err;
+		if (quote) {
+			qnv = quote_for_shell(nv);
+			free(nv);
+			if (qnv == NULL) {
+				free(str);
+				goto err;
+			}
+			nv = qnv;
 		}
-		nv = qnv;
 
 		nl = strl + 1 + strlen(nv);
 		p = realloc(str, nl + 1);
@@ -353,7 +359,7 @@ err:
  */
 static int
 expand_token(const char *str, scf_instance_t *inst, scf_snapshot_t *snap,
-    int method_type, char **retstr)
+    int method_type, boolean_t quote, char **retstr)
 {
 	scf_handle_t *h = scf_instance_handle(inst);
 
@@ -525,7 +531,7 @@ expand_token(const char *str, scf_instance_t *inst, scf_snapshot_t *snap,
 
 		(void) strlcpy(buf, str + 1, len + 1);
 
-		ret = get_prop_val_str(inst, snap, buf, sep, retstr);
+		ret = get_prop_val_str(inst, snap, buf, sep, quote, retstr);
 
 		if (ret != 0) {
 			free(buf);
@@ -550,9 +556,9 @@ expand_token(const char *str, scf_instance_t *inst, scf_snapshot_t *snap,
  */
 #define	ESCAPE	'%'
 
-int
-expand_method_tokens(const char *str, scf_instance_t *inst,
-    scf_snapshot_t *snap, int method_type, char **retstr)
+static int
+expand_tokens(const char *str, scf_instance_t *inst, scf_snapshot_t *snap,
+    int method_type, boolean_t quote, char **retstr)
 {
 	char *expanded;
 	size_t exp_sz;
@@ -614,7 +620,7 @@ expand_method_tokens(const char *str, scf_instance_t *inst,
 			char *p;
 
 			skip = expand_token(sp + 1, inst, snap,
-			    method_type, &tokval);
+			    method_type, quote, &tokval);
 			if (skip == -1) {
 				free(expanded);
 				*retstr = tokval;
@@ -641,4 +647,22 @@ expand_method_tokens(const char *str, scf_instance_t *inst,
 	}
 
 	/* NOTREACHED */
+}
+
+int
+expand_method_tokens(const char *str, scf_instance_t *inst,
+    scf_snapshot_t *snap, int method_type, char **retstr)
+{
+	return (expand_tokens(str, inst, snap, method_type, B_TRUE, retstr));
+}
+
+/*
+ * As for expand_method_tokens(), but for a string which is used as a path
+ * and is never passed to a shell, so that property values are not quoted.
+ */
+int
+expand_path_tokens(const char *str, scf_instance_t *inst,
+    scf_snapshot_t *snap, int method_type, char **retstr)
+{
+	return (expand_tokens(str, inst, snap, method_type, B_FALSE, retstr));
 }

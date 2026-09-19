@@ -22,7 +22,7 @@
 /*
  * Copyright (c) 2004, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2015, Joyent, Inc. All rights reserved.
- * Copyright 2023 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #ifndef	_CMD_SVCCFG_H
@@ -96,6 +96,7 @@ typedef enum element {
 	SC_DEPENDENCY,
 	SC_DEPENDENT,
 	SC_DESCRIPTION,
+	SC_DIRECTORY,
 	SC_DOC_LINK,
 	SC_DOCUMENTATION,
 	SC_ENABLED,
@@ -109,6 +110,7 @@ typedef enum element {
 	SC_INTEGER,
 	SC_INTERNAL_SEPARATORS,
 	SC_LOCTEXT,
+	SC_MANAGED_PATHS,
 	SC_MANPAGE,
 	SC_METHOD_CONTEXT,
 	SC_METHOD_CREDENTIAL,
@@ -483,6 +485,7 @@ extern int lxml_init(void);
 extern int lxml_get_bundle_file(bundle_t *, const char *, svccfg_op_t);
 extern void lxml_store_value(value_t *, element_t, const xmlChar *);
 extern int lxml_inventory(const char *);
+extern int lxml_check_directory(xmlNodePtr);
 extern int lscf_editprop(void);
 extern int lscf_addpropvalue(const char *, const char *, const char *);
 extern int lscf_delpropvalue(const char *, const char *, int);
