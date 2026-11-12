@@ -32,8 +32,9 @@ CSTD= $(CSTD_GNU99)
 CPPFLAGS += -I$(SRC)/uts/oxide -I$(ROOTPLATFORM)/include
 CPPFLAGS += -I$(SRC)/uts/common/io/pciex/
 LDFLAGS += -L$(ROOTPLATFORM)/lib/$(MACH64) -R$(PLATFORM)/lib/$(MACH64)
+LDFLAGS += -L$(ROOT)/usr/lib/fm/$(MACH64) -R/usr/lib/fm/$(MACH64)
 LDLIBS += -lt6mfg -lcfgadm -ldevinfo -lsocket -lumem -lipcc
-LDLIBS += -lxpio
+LDLIBS += -lfmevent -lnvpair -lxpio
 
 # third party code
 nicinit_sha3.o := SMOFF += all_func_returns

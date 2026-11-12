@@ -21,6 +21,7 @@
  */
 
 #include <libdevinfo.h>
+#include <libnvpair.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/ccompile.h>
@@ -78,7 +79,11 @@ typedef struct nicinit nicinit_t;
  * in after boot to one in which it is usable by the system. All of them
  * return false on failure, having reported the reason. Any operation other
  * than no_release may be NULL if a NIC has no need of that step. A failure is
- * reported as a problem.
+ * reported as a problem, the class of which depends on the step that failed.
+ * An operation can set a more specific class with nicinit_fail_class() before
+ * it returns, and the first class set for a failure is the one that is used.
+ * It can also add details to be included in the report with the
+ * nicinit_detail functions at any time.
  */
 typedef struct nicinit_ops {
 	/*
@@ -181,8 +186,29 @@ struct nicinit {
 	const void *ni_platdata;
 	uint_t ni_link_gen;
 	uint_t ni_link_width;
+	const char *ni_fail_class;
+	nvlist_t *ni_detail;
 	void *ni_priv;
 };
+
+/*
+ * The classes of problem that we report. Each is the final component of the
+ * class of the ireport that is generated for it.
+ */
+#define	NICINIT_CLASS_STATE		"state-check-failed"
+#define	NICINIT_CLASS_NODEV		"no-device"
+#define	NICINIT_CLASS_PREPARE		"prepare-failed"
+#define	NICINIT_CLASS_RANGE		"bad-measured-range"
+#define	NICINIT_CLASS_VERIFY		"verify-failed"
+#define	NICINIT_CLASS_MISMATCH		"firmware-mismatch"
+#define	NICINIT_CLASS_PROGRAM		"program-failed"
+#define	NICINIT_CLASS_STILL_MISMATCH	"mismatch-after-program"
+#define	NICINIT_CLASS_SETUP		"setup-failed"
+#define	NICINIT_CLASS_RELEASE		"release-failed"
+#define	NICINIT_CLASS_CONFIG_TIMEOUT	"config-timeout"
+#define	NICINIT_CLASS_CONFIG_ERROR	"config-error"
+#define	NICINIT_CLASS_NOT_CONFIGURED	"not-configured"
+#define	NICINIT_CLASS_LINK		"link-degraded"
 
 /*
  * T6-specific platform information, which is defined in nicinit_t6.c. This is
@@ -198,6 +224,9 @@ extern const nicinit_ops_t nicinit_redhawk_ops;
 extern void nicinit_print(const char *, ...) __PRINTFLIKE(1);
 extern void nicinit_verbose(const char *, ...) __PRINTFLIKE(1);
 
+extern void nicinit_fail_class(nicinit_t *, const char *);
+extern void nicinit_detail_string(nicinit_t *, const char *, const char *);
+extern void nicinit_detail_uint32(nicinit_t *, const char *, uint32_t);
 extern void nicinit_link_check(nicinit_t *, const char *, uint_t, uint_t);
 extern char *nicinit_minor_path(di_node_t, const char *);
 extern const char *nicinit_firmware_path(const nicinit_t *, const char *);
