@@ -415,6 +415,9 @@ rh_load_image(nicinit_t *ni, redhawk_t *rh)
 		warnx("the FPGA measures %u bytes of the flash at 0x%x, which "
 		    "is not the image that the NIC boots from", rh->rh_hashlen,
 		    rh->rh_hashaddr);
+		nicinit_detail_uint32(ni, "measured-address", rh->rh_hashaddr);
+		nicinit_detail_uint32(ni, "measured-length", rh->rh_hashlen);
+		nicinit_fail_class(ni, NICINIT_CLASS_RANGE);
 		return (false);
 	}
 
@@ -463,6 +466,7 @@ rh_load_image(nicinit_t *ni, redhawk_t *rh)
 	    rh->rh_imglen);
 	nicinit_verbose("    Digest over %u bytes: %s", rh->rh_hashlen,
 	    rh_digest_str(rh->rh_want, dstr));
+	nicinit_detail_string(ni, "expected-digest", dstr);
 
 	return (true);
 }
@@ -547,6 +551,7 @@ static bool
 rh_measure(nicinit_t *ni, redhawk_t *rh, uint8_t digest[SHA3_256_DIGEST_LENGTH],
     bool *nonep)
 {
+	char dstr[RH_DIGEST_STRLEN];
 	uint32_t ctrl;
 
 	if (!rh_hash_wait(rh, &ctrl))
@@ -592,6 +597,9 @@ rh_measure(nicinit_t *ni, redhawk_t *rh, uint8_t digest[SHA3_256_DIGEST_LENGTH],
 		val = htole32(val);
 		(void) memcpy(&digest[i * sizeof (val)], &val, sizeof (val));
 	}
+
+	nicinit_detail_string(ni, "measured-digest",
+	    rh_digest_str(digest, dstr));
 
 	return (true);
 }
@@ -751,8 +759,10 @@ rh_online(nicinit_t *ni, bool *onlinep)
 
 	nicinit_verbose("The NIC has already been configured");
 
-	if (!rh_load_image(ni, rh))
+	if (!rh_load_image(ni, rh)) {
+		nicinit_fail_class(ni, NICINIT_CLASS_PREPARE);
 		return (false);
+	}
 
 	if (!rh_measure(ni, rh, digest, &none))
 		return (false);
@@ -770,8 +780,10 @@ rh_online(nicinit_t *ni, bool *onlinep)
 		 * that is not configured must be configured explicitly.
 		 */
 		*onlinep = true;
-		if (!nicinit_ap_wait(ni, 0))
+		if (!nicinit_ap_wait(ni, 0)) {
+			nicinit_fail_class(ni, NICINIT_CLASS_NOT_CONFIGURED);
 			return (false);
+		}
 		return (true);
 	}
 
@@ -1007,9 +1019,12 @@ rh_release(nicinit_t *ni)
 	}
 
 	if (!rh_config_wait(rh, &status)) {
+		nicinit_fail_class(ni, NICINIT_CLASS_CONFIG_TIMEOUT);
 		(void) rh_reset(rh);
 		return (false);
 	}
+
+	nicinit_detail_uint32(ni, "config-status", status);
 
 	if (RH_REG_CONFIG_STATUS_GET_STATE(status) ==
 	    RH_REG_CONFIG_STATUS_STATE_DONE) {
@@ -1018,10 +1033,12 @@ rh_release(nicinit_t *ni)
 	}
 
 	if (RH_REG_CONFIG_STATUS_GET_TIMED_OUT(status) != 0) {
+		nicinit_fail_class(ni, NICINIT_CLASS_CONFIG_TIMEOUT);
 		warnx("the NIC did not report that it had been configured "
 		    "before the FPGA gave up on it (configuration status 0x%x)",
 		    status);
 	} else {
+		nicinit_fail_class(ni, NICINIT_CLASS_CONFIG_ERROR);
 		warnx("the NIC reported an error while it was being "
 		    "configured (configuration status 0x%x)", status);
 	}

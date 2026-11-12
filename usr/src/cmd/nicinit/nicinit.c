@@ -32,7 +32,10 @@
  *		measurement and enabled it.
  *
  * Each problem is written to standard error, which is the service log when we
- * are run by smf(7), to the system log, and to the console.
+ * are run by smf(7), to the system log, and to the console. Each also
+ * generates an ireport of class ireport.oxide.nic.<problem>. Its payload is a
+ * description of the NIC, the message and any details that the flavour has
+ * added.
  */
 
 #include <config_admin.h>
@@ -43,6 +46,7 @@
 #include <inttypes.h>
 #include <libdevinfo.h>
 #include <libipcc.h>
+#include <libnvpair.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -51,11 +55,18 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+#include <fm/libfmevent.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/types.h>
 
 #include "nicinit.h"
+
+/*
+ * The primary classification of the events that we publish. With the Oxide
+ * ireport ruleset this results in classes that begin ireport.oxide.nic.
+ */
+#define	NICINIT_EVENT_CLASS	"nic"
 
 #define	NICINIT_CONSOLE		"/dev/console"
 
@@ -170,12 +181,70 @@ nicinit_verbose(const char *fmt, ...)
 	va_end(va);
 }
 
+void
+nicinit_fail_class(nicinit_t *ni, const char *class)
+{
+	if (ni->ni_fail_class == NULL)
+		ni->ni_fail_class = class;
+}
+
+void
+nicinit_detail_string(nicinit_t *ni, const char *name, const char *val)
+{
+	if (nvlist_add_string(ni->ni_detail, name, val) != 0)
+		warnx("failed to record %s for reporting", name);
+}
+
+void
+nicinit_detail_uint32(nicinit_t *ni, const char *name, uint32_t val)
+{
+	if (nvlist_add_uint32(ni->ni_detail, name, val) != 0)
+		warnx("failed to record %s for reporting", name);
+}
+
+/*
+ * Publish an event about the NIC. The payload is the details that the flavour
+ * has added so far, a description of the NIC and the message.
+ */
+static void
+nicinit_publish(const nicinit_t *ni, const char *class, fmev_pri_t pri,
+    const char *msg)
+{
+	nvlist_t *nvl;
+
+	if (nvlist_dup(ni->ni_detail, &nvl, 0) != 0) {
+		warnx("failed to construct the payload of a %s event", class);
+		return;
+	}
+
+	if (nvlist_add_string(nvl, "nic-type", ni->ni_ops->no_name) != 0 ||
+	    nvlist_add_string(nvl, "platform", ni->ni_platform) != 0 ||
+	    nvlist_add_string_array(nvl, "attachment-points",
+	    (char **)ni->ni_aps, ni->ni_naps) != 0 ||
+	    nvlist_add_string(nvl, "message", msg) != 0) {
+		warnx("failed to construct the payload of a %s event", class);
+		nvlist_free(nvl);
+		return;
+	}
+
+	/*
+	 * libfmevent frees the payload if the event is published. We must
+	 * free it if it otherwise.
+	 */
+	if (fmev_rspublish_nvl(FMEV_RULESET_OXIDE_IREPORT, NICINIT_EVENT_CLASS,
+	    class, pri, nvl) != FMEV_SUCCESS) {
+		warnx("failed to publish a %s event: %s", class,
+		    fmev_strerror(fmev_errno));
+		nvlist_free(nvl);
+	}
+}
+
 /*
  * Report a problem with the NIC to standard error, the system log and the
- * console.
+ * console, and publish an event for it.
  */
-static void __PRINTFLIKE(1)
-nicinit_problem(const char *fmt, ...)
+static void __PRINTFLIKE(3)
+nicinit_problem(const nicinit_t *ni, const char *class, const char *fmt, ...)
 {
 	static const char rule[] = "########################################"
 	    "######################################";
@@ -186,7 +255,7 @@ nicinit_problem(const char *fmt, ...)
 	va_start(va, fmt);
 	if (vasprintf(&msg, fmt, va) < 0) {
 		va_end(va);
-		warn("failed to format a message about a problem");
+		warn("failed to format a message about a %s problem", class);
 		return;
 	}
 	va_end(va);
@@ -201,6 +270,32 @@ nicinit_problem(const char *fmt, ...)
 		(void) fclose(cons);
 	}
 
+	nicinit_publish(ni, class, FMEV_HIPRI, msg);
+	free(msg);
+}
+
+/*
+ * Report the failure of one of the flavour's operations. The operation will
+ * already have written the details to standard error, and may have set a more
+ * specific class of problem than the default for the step.
+ */
+static void __PRINTFLIKE(3)
+nicinit_failed(nicinit_t *ni, const char *class, const char *fmt, ...)
+{
+	char *msg;
+	va_list va;
+
+	if (ni->ni_fail_class != NULL) {
+		class = ni->ni_fail_class;
+		ni->ni_fail_class = NULL;
+	}
+
+	va_start(va, fmt);
+	if (vasprintf(&msg, fmt, va) < 0)
+		msg = NULL;
+	va_end(va);
+
+	nicinit_problem(ni, class, "%s", (msg != NULL) ? msg : "NIC failure");
 	free(msg);
 }
 
@@ -700,9 +795,10 @@ nicinit_link_check(nicinit_t *ni, const char *driver, uint_t gen, uint_t width)
 
 		if (*speed != nicinit_link_speeds[gen] ||
 		    *lanes != (int)width) {
-			nicinit_problem("%s%d link is %" PRId64 " bits/s x%d, "
-			    "expected Gen %u (%" PRId64 " bits/s) x%u", driver,
-			    inst, *speed, *lanes, gen, nicinit_link_speeds[gen],
+			nicinit_problem(ni, NICINIT_CLASS_LINK,
+			    "%s%d link is %" PRId64 " bits/s x%d, expected "
+			    "Gen %u (%" PRId64 " bits/s) x%u", driver, inst,
+			    *speed, *lanes, gen, nicinit_link_speeds[gen],
 			    width);
 		}
 	}
@@ -850,8 +946,8 @@ nicinit_online(nicinit_t *ni)
 		bool online = false;
 
 		if (!ops->no_online(ni, &online)) {
-			nicinit_problem("failed to determine the state of the "
-			    "%s", name);
+			nicinit_failed(ni, NICINIT_CLASS_STATE,
+			    "failed to determine the state of the %s", name);
 			return (EXIT_FAILURE);
 		}
 		if (online) {
@@ -865,64 +961,82 @@ nicinit_online(nicinit_t *ni)
 		bool found = false;
 
 		if (!ops->no_discover(ni, &found)) {
-			nicinit_problem("failed to look for a %s", name);
+			nicinit_failed(ni, NICINIT_CLASS_NODEV,
+			    "failed to look for a %s", name);
 			return (EXIT_FAILURE);
 		}
 		if (!found) {
-			nicinit_problem("no %s found to bring online", name);
+			nicinit_failed(ni, NICINIT_CLASS_NODEV,
+			    "no %s found to bring online", name);
 			return (EXIT_NODEV);
 		}
 	}
 
 	if (ops->no_prepare != NULL && !ops->no_prepare(ni)) {
-		nicinit_problem("failed to prepare to verify the %s", name);
+		nicinit_failed(ni, NICINIT_CLASS_PREPARE,
+		    "failed to prepare to verify the %s", name);
 		return (EXIT_FAILURE);
 	}
 
 	if (ops->no_verify != NULL && !ops->no_verify(ni, &match)) {
-		nicinit_problem("failed to verify the %s firmware", name);
+		nicinit_failed(ni, NICINIT_CLASS_VERIFY,
+		    "failed to verify the %s firmware", name);
 		return (EXIT_FAILURE);
 	}
 
 	if (!match) {
+		/*
+		 * A mismatch that we go on to correct is not a problem, but
+		 * publish a low priority event so that there is a record of
+		 * the firmware having been programmed.
+		 */
+		nicinit_publish(ni, NICINIT_CLASS_MISMATCH, FMEV_LOPRI,
+		    "firmware does not match and will be programmed");
+
 		if (ops->no_program == NULL) {
-			nicinit_problem("%s firmware does not match and "
-			    "cannot be programmed", name);
+			nicinit_failed(ni, NICINIT_CLASS_PROGRAM,
+			    "%s firmware does not match and cannot be "
+			    "programmed", name);
 			return (EXIT_FAILURE);
 		}
 
 		nicinit_verbose("%s firmware verification failed, programming",
 		    name);
 		if (!ops->no_program(ni)) {
-			nicinit_problem("failed to program the %s firmware",
-			    name);
+			nicinit_failed(ni, NICINIT_CLASS_PROGRAM,
+			    "failed to program the %s firmware", name);
 			return (EXIT_FAILURE);
 		}
 
 		if (!ops->no_verify(ni, &match)) {
-			nicinit_problem("failed to verify the %s firmware "
-			    "after programming", name);
+			nicinit_failed(ni, NICINIT_CLASS_VERIFY,
+			    "failed to verify the %s firmware after "
+			    "programming", name);
 			return (EXIT_FAILURE);
 		}
 		if (!match) {
-			nicinit_problem("%s firmware verification failed AFTER "
+			nicinit_failed(ni, NICINIT_CLASS_STILL_MISMATCH,
+			    "%s firmware verification failed AFTER "
 			    "programming", name);
 			return (EXIT_FAILURE);
 		}
 	}
 
 	if (ops->no_setup != NULL && !ops->no_setup(ni)) {
-		nicinit_problem("failed to set up the %s", name);
+		nicinit_failed(ni, NICINIT_CLASS_SETUP,
+		    "failed to set up the %s", name);
 		return (EXIT_FAILURE);
 	}
 
 	if (!ops->no_release(ni)) {
-		nicinit_problem("failed to bring the %s online", name);
+		nicinit_failed(ni, NICINIT_CLASS_RELEASE,
+		    "failed to bring the %s online", name);
 		return (EXIT_FAILURE);
 	}
 
 	if (ops->no_wait != NULL && !ops->no_wait(ni)) {
-		nicinit_problem("%s did not come online", name);
+		nicinit_failed(ni, NICINIT_CLASS_NOT_CONFIGURED,
+		    "%s did not come online", name);
 		return (EXIT_FAILURE);
 	}
 
@@ -1001,6 +1115,9 @@ main(int argc, char **argv)
 	if (ni.ni_ops->no_args != NULL && !ni.ni_ops->no_args(&ni, offline))
 		usage("invalid options for a %s", ni.ni_ops->no_name);
 
+	if (nvlist_alloc(&ni.ni_detail, NV_UNIQUE_NAME, 0) != 0)
+		errx(EXIT_FAILURE, "failed to allocate memory");
+
 	nicinit_verbose("Platform %s, NIC type %s", ni.ni_platform,
 	    ni.ni_ops->no_name);
 
@@ -1019,6 +1136,7 @@ main(int argc, char **argv)
 	if (ni.ni_ops->no_fini != NULL)
 		ni.ni_ops->no_fini(&ni);
 	nicinit_ipcc_fini();
+	nvlist_free(ni.ni_detail);
 
 	return (ret);
 }

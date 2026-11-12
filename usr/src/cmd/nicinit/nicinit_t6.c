@@ -696,8 +696,10 @@ t6_online(nicinit_t *ni, bool *onlinep)
 	}
 
 	nicinit_verbose("DPIO is already set for mission mode");
-	if (!nicinit_ap_wait(ni, 0))
+	if (!nicinit_ap_wait(ni, 0)) {
+		nicinit_fail_class(ni, NICINIT_CLASS_NOT_CONFIGURED);
 		return (false);
+	}
 	if (!verify_mode(T6_MODE_MISSION, &found))
 		return (false);
 	if (!found) {
