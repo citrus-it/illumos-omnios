@@ -7,6 +7,7 @@
  * Copyright (c) 2012, OmniTI Computer Consulting, Inc. All rights reserved.
  * Copyright 2018 RackTop Systems.
  * Copyright 2019 OmniOS Community Edition (OmniOSce) Association.
+ * Copyright 2026 Oxide Computer Company
  */
 /*
  * Written by Dr Stephen N Henson (shenson@bigfoot.com) for the OpenSSL
@@ -68,6 +69,7 @@
  */
 
 #include <stdlib.h>
+#include <sys/sysmacros.h>
 #include <kmfapiP.h>
 #include <ber_der.h>
 #include <fcntl.h>
@@ -75,7 +77,6 @@
 #include <dirent.h>
 #include <cryptoutil.h>
 #include <synch.h>
-#include <thread.h>
 
 /* OPENSSL related headers */
 #include <openssl/bio.h>
@@ -92,7 +93,14 @@
 #include <openssl/ocsp.h>
 #include <openssl/des.h>
 #include <openssl/rand.h>
-#include "compat.h"
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "OpenSSL 3.0 or later, or LibreSSL, is required"
+#endif
+#ifndef LIBRESSL_VERSION_NUMBER
+#include <openssl/core_names.h>
+#include <openssl/encoder.h>
+#include <openssl/param_build.h>
+#endif
 
 #define	PRINT_ANY_EXTENSION (\
 	KMF_X509_EXT_KEY_USAGE |\
@@ -107,30 +115,6 @@
 	KMF_X509_EXT_SUBJ_KEY_ID |\
 	KMF_X509_EXT_POLICY_MAPPING)
 
-static uchar_t P[] = { 0x00, 0x8d, 0xf2, 0xa4, 0x94, 0x49, 0x22, 0x76,
-	0xaa, 0x3d, 0x25, 0x75, 0x9b, 0xb0, 0x68, 0x69,
-	0xcb, 0xea, 0xc0, 0xd8, 0x3a, 0xfb, 0x8d, 0x0c,
-	0xf7, 0xcb, 0xb8, 0x32, 0x4f, 0x0d, 0x78, 0x82,
-	0xe5, 0xd0, 0x76, 0x2f, 0xc5, 0xb7, 0x21, 0x0e,
-	0xaf, 0xc2, 0xe9, 0xad, 0xac, 0x32, 0xab, 0x7a,
-	0xac, 0x49, 0x69, 0x3d, 0xfb, 0xf8, 0x37, 0x24,
-	0xc2, 0xec, 0x07, 0x36, 0xee, 0x31, 0xc8, 0x02,
-	0x91 };
-
-static uchar_t Q[] = { 0x00, 0xc7, 0x73, 0x21, 0x8c, 0x73, 0x7e, 0xc8,
-	0xee, 0x99, 0x3b, 0x4f, 0x2d, 0xed, 0x30, 0xf4,
-	0x8e, 0xda, 0xce, 0x91, 0x5f };
-
-static uchar_t G[] = { 0x00, 0x62, 0x6d, 0x02, 0x78, 0x39, 0xea, 0x0a,
-	0x13, 0x41, 0x31, 0x63, 0xa5, 0x5b, 0x4c, 0xb5,
-	0x00, 0x29, 0x9d, 0x55, 0x22, 0x95, 0x6c, 0xef,
-	0xcb, 0x3b, 0xff, 0x10, 0xf3, 0x99, 0xce, 0x2c,
-	0x2e, 0x71, 0xcb, 0x9d, 0xe5, 0xfa, 0x24, 0xba,
-	0xbf, 0x58, 0xe5, 0xb7, 0x95, 0x21, 0x92, 0x5c,
-	0x9c, 0xc4, 0x2e, 0x9f, 0x6f, 0x46, 0x4b, 0x08,
-	0x8c, 0xc5, 0x72, 0xaf, 0x53, 0xe6, 0xd7, 0x88,
-	0x02 };
-
 #define	SET_ERROR(h, c) h->lasterr.kstype = KMF_KEYSTORE_OPENSSL; \
 	h->lasterr.errcode = c;
 
@@ -138,12 +122,13 @@ static uchar_t G[] = { 0x00, 0x62, 0x6d, 0x02, 0x78, 0x39, 0xea, 0x0a,
 
 /*
  * Qualifiers for objects that OpenSSL accepts as const from version 3.0,
- * and from version 4.0, respectively.
+ * and from version 4.0, respectively. LibreSSL reports version 2.0 and so
+ * takes neither.
  */
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-#define	OSSL3_CONST	const
-#else
+#ifdef LIBRESSL_VERSION_NUMBER
 #define	OSSL3_CONST
+#else
+#define	OSSL3_CONST	const
 #endif
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L
 #define	OSSL4_CONST	const
@@ -152,24 +137,29 @@ static uchar_t G[] = { 0x00, 0x62, 0x6d, 0x02, 0x78, 0x39, 0xea, 0x0a,
 #endif
 
 /*
- * Declare some new macros for managing stacks of EVP_PKEYS.
+ * A private key that is being imported, along with the friendlyName and
+ * localKeyID attributes of the PKCS#12 bag that it came from, if any.
  */
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
+typedef struct {
+	EVP_PKEY	*ik_pkey;
+	char		*ik_label;
+	KMF_DATA	ik_id;
+} import_key_t;
+
+#ifdef LIBRESSL_VERSION_NUMBER
 /* BEGIN CSTYLED */
-DECLARE_STACK_OF(EVP_PKEY)
+DECLARE_STACK_OF(import_key_t)
 /* END CSTYLED */
 
-#define	sk_EVP_PKEY_new_null() SKM_sk_new_null(EVP_PKEY)
-#define	sk_EVP_PKEY_free(st) SKM_sk_free(EVP_PKEY, (st))
-#define	sk_EVP_PKEY_num(st) SKM_sk_num(EVP_PKEY, (st))
-#define	sk_EVP_PKEY_value(st, i) SKM_sk_value(EVP_PKEY, (st), (i))
-#define	sk_EVP_PKEY_push(st, val) SKM_sk_push(EVP_PKEY, (st), (val))
-#define	sk_EVP_PKEY_pop_free(st, free_func) SKM_sk_pop_free(EVP_PKEY, (st), \
-	(free_func))
-
+#define	sk_import_key_t_new_null() SKM_sk_new_null(import_key_t)
+#define	sk_import_key_t_num(st) SKM_sk_num(import_key_t, (st))
+#define	sk_import_key_t_value(st, i) SKM_sk_value(import_key_t, (st), (i))
+#define	sk_import_key_t_push(st, val) SKM_sk_push(import_key_t, (st), (val))
+#define	sk_import_key_t_pop_free(st, free_func) \
+	SKM_sk_pop_free(import_key_t, (st), (free_func))
 #else
 /* BEGIN CSTYLED */
-DEFINE_STACK_OF(EVP_PKEY)
+DEFINE_STACK_OF(import_key_t)
 /* END CSTYLED */
 #endif
 
@@ -180,12 +170,10 @@ static BIO *bio_err = NULL;
 static int test_for_file(char *, mode_t);
 
 static KMF_RETURN openssl_parse_bag(PKCS12_SAFEBAG *, char *, int,
-    STACK_OF(EVP_PKEY) *, STACK_OF(X509) *);
+    STACK_OF(import_key_t) *, STACK_OF(X509) *);
 
 static KMF_RETURN local_export_pk12(KMF_HANDLE_T, KMF_CREDENTIAL *, int,
     KMF_X509_DER_CERT *, int, KMF_KEY_HANDLE *, char *);
-
-static KMF_RETURN set_pkey_attrib(EVP_PKEY *, ASN1_TYPE *, int);
 
 static KMF_RETURN extract_pem(KMF_HANDLE *, char *, char *, KMF_BIGINT *,
     char *, CK_UTF8CHAR *, CK_ULONG, EVP_PKEY **, KMF_DATA **, int *);
@@ -288,84 +276,36 @@ KMF_PLUGIN_FUNCLIST openssl_plugin_table =
 	NULL	/* Finalize */
 };
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-static mutex_t *lock_cs;
-static long *lock_count;
-
+/*
+ * OBJ_create() fails and leaves an error on the queue if the OID is already
+ * known.
+ */
 static void
-locking_cb(int mode, int type, char *file, int line)
+ssl_add_oid(const char *oid, const char *sn, const char *ln)
 {
-	if (mode & CRYPTO_LOCK) {
-		(void) mutex_lock(&(lock_cs[type]));
-		lock_count[type]++;
-	} else {
-		(void) mutex_unlock(&(lock_cs[type]));
-	}
+	if (OBJ_txt2nid(oid) == NID_undef)
+		(void) OBJ_create(oid, sn, ln);
 }
-
-static unsigned long
-thread_id()
-{
-	return ((unsigned long)thr_self());
-}
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L || LIBRESSL_VERSION_NUMBER */
 
 KMF_PLUGIN_FUNCLIST *
 KMF_Plugin_Initialize()
 {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	int i;
-#endif
-
 	(void) mutex_lock(&init_lock);
 	if (!ssl_initialized) {
 		/*
 		 * Add support for extension OIDs that are not yet in the
 		 * openssl default set.
 		 */
-		(void) OBJ_create("2.5.29.30", "nameConstraints",
+		ssl_add_oid("2.5.29.30", "nameConstraints",
 		    "X509v3 Name Constraints");
-		(void) OBJ_create("2.5.29.33", "policyMappings",
+		ssl_add_oid("2.5.29.33", "policyMappings",
 		    "X509v3 Policy Mappings");
-		(void) OBJ_create("2.5.29.36", "policyConstraints",
+		ssl_add_oid("2.5.29.36", "policyConstraints",
 		    "X509v3 Policy Constraints");
-		(void) OBJ_create("2.5.29.46", "freshestCRL",
+		ssl_add_oid("2.5.29.46", "freshestCRL",
 		    "X509v3 Freshest CRL");
-		(void) OBJ_create("2.5.29.54", "inhibitAnyPolicy",
+		ssl_add_oid("2.5.29.54", "inhibitAnyPolicy",
 		    "X509v3 Inhibit Any-Policy");
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-		/*
-		 * Set up for thread-safe operation.
-		 * This is not required for OpenSSL 1.1
-		 */
-		lock_cs = OPENSSL_malloc(CRYPTO_num_locks() * sizeof (mutex_t));
-		if (lock_cs == NULL) {
-			(void) mutex_unlock(&init_lock);
-			return (NULL);
-		}
-
-		lock_count = OPENSSL_malloc(CRYPTO_num_locks() * sizeof (long));
-		if (lock_count == NULL) {
-			OPENSSL_free(lock_cs);
-			(void) mutex_unlock(&init_lock);
-			return (NULL);
-		}
-
-		for (i = 0; i < CRYPTO_num_locks(); i++) {
-			lock_count[i] = 0;
-			(void) mutex_init(&lock_cs[i], USYNC_THREAD, NULL);
-		}
-
-		CRYPTO_set_id_callback((unsigned long (*)())thread_id);
-		if (CRYPTO_get_locking_callback() == NULL)
-			CRYPTO_set_locking_callback((void (*)())locking_cb);
-
-		(void) OpenSSL_add_all_algorithms();
-
-		/* Enable error strings for reporting */
-		(void) ERR_load_crypto_strings();
-#endif
 
 		ssl_initialized = 1;
 	}
@@ -1368,24 +1308,12 @@ OpenSSL_EncodePubKeyData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 	    key->keyp == NULL)
 		return (KMF_ERR_BAD_PARAMETER);
 
-	if (key->keyalg == KMF_RSA) {
-		RSA *pubkey = EVP_PKEY_get1_RSA(key->keyp);
-
-		if (!(n = i2d_RSA_PUBKEY(pubkey, &keydata->Data))) {
-			SET_ERROR(kmfh, ERR_get_error());
-			return (KMF_ERR_ENCODING);
-		}
-		RSA_free(pubkey);
-	} else if (key->keyalg == KMF_DSA) {
-		DSA *pubkey = EVP_PKEY_get1_DSA(key->keyp);
-
-		if (!(n = i2d_DSA_PUBKEY(pubkey, &keydata->Data))) {
-			SET_ERROR(kmfh, ERR_get_error());
-			return (KMF_ERR_ENCODING);
-		}
-		DSA_free(pubkey);
-	} else {
+	if (key->keyalg != KMF_RSA && key->keyalg != KMF_DSA)
 		return (KMF_ERR_BAD_PARAMETER);
+
+	if ((n = i2d_PUBKEY(key->keyp, &keydata->Data)) <= 0) {
+		SET_ERROR(kmfh, ERR_get_error());
+		return (KMF_ERR_ENCODING);
 	}
 	keydata->Length = n;
 
@@ -1399,29 +1327,48 @@ OpenSSL_EncodePubKeyData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 	return (rv);
 }
 
+/*
+ * Write the PKCS#1 RSAPublicKey encoding of an RSA key, as DER or, if
+ * pemname is not NULL, as PEM.
+ */
+static int
+ssl_write_rsa_pubkey(BIO *out, EVP_PKEY *pkey, const char *pemname)
+{
+	uchar_t *der = NULL;
+	int len, rv;
+
+	if ((len = i2d_PublicKey(pkey, &der)) <= 0)
+		return (0);
+
+	if (pemname != NULL)
+		rv = (PEM_write_bio(out, pemname, "", der, len) > 0) ? 1 : 0;
+	else
+		rv = (BIO_write(out, der, len) == len) ? 1 : 0;
+
+	OPENSSL_free(der);
+	return (rv);
+}
+
 static KMF_RETURN
 ssl_write_key(KMF_HANDLE *kmfh, KMF_ENCODE_FORMAT format, BIO *out,
     KMF_CREDENTIAL *cred, EVP_PKEY *pkey, boolean_t private)
 {
 	int rv = 0;
-	OSSL3_CONST RSA *rsa;
-	OSSL3_CONST DSA *dsa;
+	int type;
 
 	if (pkey == NULL || out == NULL)
 		return (KMF_ERR_BAD_PARAMETER);
+
+	type = EVP_PKEY_base_id(pkey);
 
 	switch (format) {
 		case KMF_FORMAT_RAWKEY:
 			/* same as ASN.1 */
 		case KMF_FORMAT_ASN1:
-			if ((rsa = EVP_PKEY_get0_RSA(pkey)) != NULL) {
-				if (private)
-					rv = i2d_RSAPrivateKey_bio(out, rsa);
-				else
-					rv = i2d_RSAPublicKey_bio(out, rsa);
-			} else if ((dsa = EVP_PKEY_get0_DSA(pkey)) != NULL) {
-				rv = i2d_DSAPrivateKey_bio(out, dsa);
-			}
+			if (type == EVP_PKEY_RSA && !private)
+				rv = ssl_write_rsa_pubkey(out, pkey, NULL);
+			else if (type == EVP_PKEY_RSA || type == EVP_PKEY_DSA)
+				rv = i2d_PrivateKey_bio(out, pkey);
 			if (rv == 1) {
 				rv = KMF_OK;
 			} else {
@@ -1429,18 +1376,26 @@ ssl_write_key(KMF_HANDLE *kmfh, KMF_ENCODE_FORMAT format, BIO *out,
 			}
 			break;
 		case KMF_FORMAT_PEM:
-			if ((rsa = EVP_PKEY_get0_RSA(pkey)) != NULL) {
-				if (private)
-					rv = PEM_write_bio_RSAPrivateKey(out,
-					    rsa, NULL, NULL, 0, NULL,
-					    (cred != NULL ? cred->cred : NULL));
-				else
-					rv = PEM_write_bio_RSAPublicKey(out,
-					    rsa);
-			} else if ((dsa = EVP_PKEY_get0_DSA(pkey)) != NULL) {
-				rv = PEM_write_bio_DSAPrivateKey(out,
-				    dsa, NULL, NULL, 0, NULL,
+			if (type == EVP_PKEY_RSA && !private) {
+				rv = ssl_write_rsa_pubkey(out, pkey,
+				    PEM_STRING_RSA_PUBLIC);
+			} else if (type == EVP_PKEY_RSA ||
+			    type == EVP_PKEY_DSA) {
+#ifndef LIBRESSL_VERSION_NUMBER
+				OSSL_ENCODER_CTX *ectx;
+
+				ectx = OSSL_ENCODER_CTX_new_for_pkey(pkey,
+				    EVP_PKEY_KEYPAIR, "PEM", "type-specific",
+				    NULL);
+				if (ectx != NULL) {
+					rv = OSSL_ENCODER_to_bio(ectx, out);
+					OSSL_ENCODER_CTX_free(ectx);
+				}
+#else
+				rv = PEM_write_bio_PrivateKey_traditional(out,
+				    pkey, NULL, NULL, 0, NULL,
 				    (cred != NULL ? cred->cred : NULL));
+#endif
 			}
 
 			if (rv == 1) {
@@ -1457,6 +1412,138 @@ ssl_write_key(KMF_HANDLE *kmfh, KMF_ENCODE_FORMAT format, BIO *out,
 	return (rv);
 }
 
+#ifndef LIBRESSL_VERSION_NUMBER
+typedef struct ssl_bnparam {
+	const char	*sbp_name;
+	KMF_BIGINT	*sbp_val;
+} ssl_bnparam_t;
+
+#define	SSL_MAX_BNPARAMS	8
+
+/*
+ * Parameters whose value is NULL are omitted.
+ */
+static EVP_PKEY *
+ssl_pkey_fromdata(const char *type, int selection, const ssl_bnparam_t *bp,
+    uint_t nbp)
+{
+	BIGNUM *bn[SSL_MAX_BNPARAMS] = { NULL };
+	OSSL_PARAM_BLD *bld = NULL;
+	OSSL_PARAM *params = NULL;
+	EVP_PKEY_CTX *ctx = NULL;
+	EVP_PKEY *pkey = NULL;
+	uint_t i;
+
+	if (nbp > SSL_MAX_BNPARAMS || (bld = OSSL_PARAM_BLD_new()) == NULL)
+		return (NULL);
+
+	for (i = 0; i < nbp; i++) {
+		const KMF_BIGINT *val = bp[i].sbp_val;
+
+		if (val->val == NULL)
+			continue;
+		if ((bn[i] = BN_bin2bn(val->val, val->len, NULL)) == NULL ||
+		    OSSL_PARAM_BLD_push_BN(bld, bp[i].sbp_name, bn[i]) == 0) {
+			goto out;
+		}
+	}
+
+	if ((params = OSSL_PARAM_BLD_to_param(bld)) == NULL)
+		goto out;
+
+	if ((ctx = EVP_PKEY_CTX_new_from_name(NULL, type, NULL)) == NULL ||
+	    EVP_PKEY_fromdata_init(ctx) <= 0 ||
+	    EVP_PKEY_fromdata(ctx, &pkey, selection, params) <= 0) {
+		pkey = NULL;
+	}
+
+out:
+	EVP_PKEY_CTX_free(ctx);
+	OSSL_PARAM_free(params);
+	OSSL_PARAM_BLD_free(bld);
+	for (i = 0; i < nbp; i++)
+		BN_clear_free(bn[i]);
+
+	return (pkey);
+}
+#endif
+
+static EVP_PKEY *
+ssl_gen_rsa(uint32_t keylen, BIGNUM *e)
+{
+	EVP_PKEY_CTX *ctx;
+	EVP_PKEY *pkey = NULL;
+#ifdef LIBRESSL_VERSION_NUMBER
+	BIGNUM *edup = NULL;
+#endif
+
+	if ((ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL)) == NULL)
+		return (NULL);
+
+	if (EVP_PKEY_keygen_init(ctx) <= 0 ||
+	    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, keylen) <= 0) {
+		goto out;
+	}
+
+#ifndef LIBRESSL_VERSION_NUMBER
+	if (EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, e) <= 0)
+		goto out;
+#else
+	if ((edup = BN_dup(e)) == NULL ||
+	    EVP_PKEY_CTX_set_rsa_keygen_pubexp(ctx, edup) <= 0) {
+		BN_free(edup);
+		goto out;
+	}
+#endif
+
+	if (EVP_PKEY_keygen(ctx, &pkey) <= 0)
+		pkey = NULL;
+
+out:
+	EVP_PKEY_CTX_free(ctx);
+	return (pkey);
+}
+
+/*
+ * OpenSSL_SignData() returns a DSA signature as r and s in 20 bytes each,
+ * which requires a 160-bit q.
+ */
+#define	KMF_DSA_QBITS	160
+
+#ifdef LIBRESSL_VERSION_NUMBER
+#define	EVP_PKEY_CTX_set_dsa_paramgen_q_bits(ctx, qbits) \
+	EVP_PKEY_CTX_ctrl((ctx), EVP_PKEY_DSA, EVP_PKEY_OP_PARAMGEN, \
+	    EVP_PKEY_CTRL_DSA_PARAMGEN_Q_BITS, (qbits), NULL)
+#endif
+
+static EVP_PKEY *
+ssl_gen_dsa(uint32_t bits)
+{
+	EVP_PKEY_CTX *ctx = NULL;
+	EVP_PKEY *params = NULL;
+	EVP_PKEY *pkey = NULL;
+
+	if ((ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_DSA, NULL)) == NULL ||
+	    EVP_PKEY_paramgen_init(ctx) <= 0 ||
+	    EVP_PKEY_CTX_set_dsa_paramgen_bits(ctx, bits) <= 0 ||
+	    EVP_PKEY_CTX_set_dsa_paramgen_q_bits(ctx, KMF_DSA_QBITS) <= 0 ||
+	    EVP_PKEY_paramgen(ctx, &params) <= 0) {
+		EVP_PKEY_CTX_free(ctx);
+		return (NULL);
+	}
+	EVP_PKEY_CTX_free(ctx);
+
+	if ((ctx = EVP_PKEY_CTX_new(params, NULL)) == NULL ||
+	    EVP_PKEY_keygen_init(ctx) <= 0 ||
+	    EVP_PKEY_keygen(ctx, &pkey) <= 0) {
+		pkey = NULL;
+	}
+
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(params);
+	return (pkey);
+}
+
 KMF_RETURN
 OpenSSL_CreateKeypair(KMF_HANDLE_T handle, int numattr, KMF_ATTRIBUTE *attrlist)
 {
@@ -1464,8 +1551,6 @@ OpenSSL_CreateKeypair(KMF_HANDLE_T handle, int numattr, KMF_ATTRIBUTE *attrlist)
 	KMF_HANDLE *kmfh = (KMF_HANDLE *)handle;
 	uint32_t eValue = RSA_F4;
 	BIGNUM *eValue_bn = NULL;
-	RSA *sslPrivKey = NULL;
-	DSA *sslDSAKey = NULL;
 	EVP_PKEY *eprikey = NULL;
 	EVP_PKEY *epubkey = NULL;
 	BIO *out = NULL;
@@ -1511,18 +1596,16 @@ OpenSSL_CreateKeypair(KMF_HANDLE_T handle, int numattr, KMF_ATTRIBUTE *attrlist)
 	(void) memset(pubkey, 0, sizeof (KMF_KEY_HANDLE));
 	(void) memset(privkey, 0, sizeof (KMF_KEY_HANDLE));
 
-	eprikey = EVP_PKEY_new();
-	if (eprikey == NULL) {
-		SET_ERROR(kmfh, ERR_get_error());
-		rv = KMF_ERR_KEYGEN_FAILED;
+	rv = kmf_get_attr(KMF_KEYLENGTH_ATTR, attrlist, numattr,
+	    &keylen, &keylen_size);
+	if (rv == KMF_ERR_ATTR_NOT_FOUND)
+		/* keylen is optional, default is 1024 */
+		rv = KMF_OK;
+	if (rv != KMF_OK) {
+		rv = KMF_ERR_BAD_PARAMETER;
 		goto cleanup;
 	}
-	epubkey = EVP_PKEY_new();
-	if (epubkey == NULL) {
-		SET_ERROR(kmfh, ERR_get_error());
-		rv = KMF_ERR_KEYGEN_FAILED;
-		goto cleanup;
-	}
+
 	if (keytype == KMF_RSA) {
 		KMF_BIGINT *rsaexp = NULL;
 
@@ -1545,100 +1628,33 @@ OpenSSL_CreateKeypair(KMF_HANDLE_T handle, int numattr, KMF_ATTRIBUTE *attrlist)
 			rv = KMF_OK;
 		}
 
-		rv = kmf_get_attr(KMF_KEYLENGTH_ATTR, attrlist, numattr,
-		    &keylen, &keylen_size);
-		if (rv == KMF_ERR_ATTR_NOT_FOUND)
-			/* keylen is optional, default is 1024 */
-			rv = KMF_OK;
-		if (rv != KMF_OK) {
-			rv = KMF_ERR_BAD_PARAMETER;
-			goto cleanup;
-		}
-
-		sslPrivKey = RSA_new();
-		if (sslPrivKey == NULL ||
-		    RSA_generate_key_ex(sslPrivKey, keylen, eValue_bn, NULL)
-		    == 0) {
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-		} else {
-			(void) EVP_PKEY_set1_RSA(eprikey, sslPrivKey);
-			privkey->kstype = KMF_KEYSTORE_OPENSSL;
-			privkey->keyalg = KMF_RSA;
-			privkey->keyclass = KMF_ASYM_PRI;
-			privkey->israw = FALSE;
-			privkey->keyp = (void *)eprikey;
-
-			/* OpenSSL derives the public key from the private */
-			(void) EVP_PKEY_set1_RSA(epubkey, sslPrivKey);
-			pubkey->kstype = KMF_KEYSTORE_OPENSSL;
-			pubkey->keyalg = KMF_RSA;
-			pubkey->israw = FALSE;
-			pubkey->keyclass = KMF_ASYM_PUB;
-			pubkey->keyp = (void *)epubkey;
-		}
+		eprikey = ssl_gen_rsa(keylen, eValue_bn);
 	} else if (keytype == KMF_DSA) {
-		BIGNUM *p, *q, *g;
-
-		sslDSAKey = DSA_new();
-		if (sslDSAKey == NULL) {
-			SET_ERROR(kmfh, ERR_get_error());
-			return (KMF_ERR_MEMORY);
-		}
-
-		p = BN_bin2bn(P, sizeof (P), NULL);
-		q = BN_bin2bn(Q, sizeof (Q), NULL);
-		g = BN_bin2bn(G, sizeof (G), NULL);
-		if (p == NULL || q == NULL || g == NULL) {
-			BN_free(p);
-			BN_free(q);
-			BN_free(g);
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-			goto cleanup;
-		}
-
-		if (DSA_set0_pqg(sslDSAKey, p, q, g) == 0) {
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-			goto cleanup;
-		}
-
-		if (!DSA_generate_key(sslDSAKey)) {
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-			goto cleanup;
-		}
-
-		privkey->kstype = KMF_KEYSTORE_OPENSSL;
-		privkey->keyalg = KMF_DSA;
-		privkey->keyclass = KMF_ASYM_PRI;
-		privkey->israw = FALSE;
-		if (EVP_PKEY_set1_DSA(eprikey, sslDSAKey)) {
-			privkey->keyp = (void *)eprikey;
-		} else {
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-			goto cleanup;
-		}
-
-		pubkey->kstype = KMF_KEYSTORE_OPENSSL;
-		pubkey->keyalg = KMF_DSA;
-		pubkey->keyclass = KMF_ASYM_PUB;
-		pubkey->israw = FALSE;
-
-		if (EVP_PKEY_set1_DSA(epubkey, sslDSAKey)) {
-			pubkey->keyp = (void *)epubkey;
-		} else {
-			SET_ERROR(kmfh, ERR_get_error());
-			rv = KMF_ERR_KEYGEN_FAILED;
-			goto cleanup;
-		}
-	}
-
-	if (rv != KMF_OK) {
+		eprikey = ssl_gen_dsa(keylen);
+	} else {
+		rv = KMF_ERR_BAD_PARAMETER;
 		goto cleanup;
 	}
+
+	/* OpenSSL derives the public key from the private */
+	if (eprikey == NULL || EVP_PKEY_up_ref(eprikey) == 0) {
+		SET_ERROR(kmfh, ERR_get_error());
+		rv = KMF_ERR_KEYGEN_FAILED;
+		goto cleanup;
+	}
+	epubkey = eprikey;
+
+	privkey->kstype = KMF_KEYSTORE_OPENSSL;
+	privkey->keyalg = keytype;
+	privkey->keyclass = KMF_ASYM_PRI;
+	privkey->israw = FALSE;
+	privkey->keyp = (void *)eprikey;
+
+	pubkey->kstype = KMF_KEYSTORE_OPENSSL;
+	pubkey->keyalg = keytype;
+	pubkey->keyclass = KMF_ASYM_PUB;
+	pubkey->israw = FALSE;
+	pubkey->keyp = (void *)epubkey;
 
 	if (storekey) {
 		KMF_ATTRIBUTE storeattrs[4]; /* max. 4 attributes needed */
@@ -1707,12 +1723,6 @@ cleanup:
 		pubkey->keyp = NULL;
 		privkey->keyp = NULL;
 	}
-
-	if (sslPrivKey)
-		RSA_free(sslPrivKey);
-
-	if (sslDSAKey)
-		DSA_free(sslDSAKey);
 
 	if (out != NULL)
 		(void) BIO_free(out);
@@ -1800,16 +1810,21 @@ OpenSSL_SignData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 		}
 
 		if ((md == NULL) && (AlgId == KMF_ALGID_RSA)) {
-			RSA *rsa = EVP_PKEY_get1_RSA((EVP_PKEY *)pkey);
+			EVP_PKEY_CTX *pctx;
+			size_t siglen = EVP_PKEY_size(pkey);
 
-			p = output->Data;
-			if ((len = RSA_private_encrypt(tobesigned->Length,
-			    tobesigned->Data, p, rsa,
-			    RSA_PKCS1_PADDING)) <= 0) {
+			if ((pctx = EVP_PKEY_CTX_new(pkey, NULL)) == NULL ||
+			    EVP_PKEY_sign_init(pctx) <= 0 ||
+			    EVP_PKEY_CTX_set_rsa_padding(pctx,
+			    RSA_PKCS1_PADDING) <= 0 ||
+			    EVP_PKEY_sign(pctx, output->Data, &siglen,
+			    tobesigned->Data, tobesigned->Length) <= 0) {
 				SET_ERROR(kmfh, ERR_get_error());
 				ret = KMF_ERR_INTERNAL;
+				siglen = 0;
 			}
-			output->Length = len;
+			output->Length = siglen;
+			EVP_PKEY_CTX_free(pctx);
 		} else {
 			if ((ctx = EVP_MD_CTX_new()) == NULL)
 				return (KMF_ERR_MEMORY);
@@ -1827,11 +1842,12 @@ OpenSSL_SignData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 			EVP_MD_CTX_free(ctx);
 		}
 	} else if (key->keyalg == KMF_DSA) {
-		DSA *dsa = EVP_PKEY_get1_DSA(key->keyp);
-
+		EVP_PKEY_CTX *pctx;
 		uchar_t hash[EVP_MAX_MD_SIZE];
+		uchar_t *der = NULL;
+		size_t derlen;
 		uint32_t hashlen;
-		DSA_SIG *dsasig;
+		DSA_SIG *dsasig = NULL;
 
 		if (AlgId == KMF_ALGID_DSA ||
 		    AlgId == KMF_ALGID_SHA1WithDSA)
@@ -1859,7 +1875,19 @@ OpenSSL_SignData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 		/* Only sign first 20 bytes for SHA2 */
 		if (AlgId == KMF_ALGID_SHA256WithDSA)
 			hashlen = 20;
-		dsasig = DSA_do_sign(hash, hashlen, dsa);
+
+		if ((pctx = EVP_PKEY_CTX_new(key->keyp, NULL)) != NULL &&
+		    EVP_PKEY_sign_init(pctx) > 0 &&
+		    EVP_PKEY_sign(pctx, NULL, &derlen, hash, hashlen) > 0 &&
+		    (der = OPENSSL_malloc(derlen)) != NULL &&
+		    EVP_PKEY_sign(pctx, der, &derlen, hash, hashlen) > 0) {
+			const uchar_t *dp = der;
+
+			dsasig = d2i_DSA_SIG(NULL, &dp, derlen);
+		}
+		OPENSSL_free(der);
+		EVP_PKEY_CTX_free(pctx);
+
 		if (dsasig != NULL) {
 			int i;
 			const BIGNUM *r, *s;
@@ -2082,9 +2110,6 @@ OpenSSL_CertGetPrintable(KMF_HANDLE_T handle, const KMF_DATA *pcert,
 
 	case KMF_CERT_PUBKEY_DATA:
 		{
-			OSSL3_CONST RSA *rsa;
-			OSSL3_CONST DSA *dsa;
-
 			EVP_PKEY *pkey = X509_get_pubkey(xcert);
 			if (pkey == NULL) {
 				SET_ERROR(kmfh, ERR_get_error());
@@ -2092,16 +2117,18 @@ OpenSSL_CertGetPrintable(KMF_HANDLE_T handle, const KMF_DATA *pcert,
 				goto out;
 			}
 
-			if ((rsa = EVP_PKEY_get0_RSA(pkey)) != NULL) {
+			if (EVP_PKEY_base_id(pkey) == EVP_PKEY_RSA) {
 				(void) BIO_printf(mem,
 				    "RSA Public Key: (%d bit)\n",
-				    RSA_bits(rsa));
-				(void) RSA_print(mem, rsa, 0);
+				    EVP_PKEY_bits(pkey));
+				(void) EVP_PKEY_print_public(mem, pkey, 0,
+				    NULL);
 
-			} else if ((dsa = EVP_PKEY_get0_DSA(pkey)) != NULL) {
+			} else if (EVP_PKEY_base_id(pkey) == EVP_PKEY_DSA) {
 				(void) BIO_printf(mem,
 				    "%12sDSA Public Key:\n", "");
-				(void) DSA_print(mem, dsa, 0);
+				(void) EVP_PKEY_print_public(mem, pkey, 0,
+				    NULL);
 			} else {
 				(void) BIO_printf(mem,
 				    "%12sUnknown Public Key:\n", "");
@@ -2114,27 +2141,16 @@ OpenSSL_CertGetPrintable(KMF_HANDLE_T handle, const KMF_DATA *pcert,
 	case KMF_CERT_SIGNATURE_ALG:
 	case KMF_CERT_PUBKEY_ALG:
 		{
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-			ASN1_OBJECT *alg = NULL;
-#else
 			const ASN1_OBJECT *alg = NULL;
-#endif
 
 			if (flag == KMF_CERT_SIGNATURE_ALG) {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-				alg = xcert->sig_alg->algorithm;
-#else
 				const X509_ALGOR *sig_alg = NULL;
 
 				X509_get0_signature(NULL, &sig_alg, xcert);
 				if (sig_alg != NULL)
 					X509_ALGOR_get0(&alg, NULL, NULL,
 					    sig_alg);
-#endif
 			} else {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-				alg = xcert->cert_info->key->algor->algorithm;
-#else
 				OSSL3_CONST X509_PUBKEY *key =
 				    X509_get_X509_PUBKEY(xcert);
 
@@ -2142,7 +2158,6 @@ OpenSSL_CertGetPrintable(KMF_HANDLE_T handle, const KMF_DATA *pcert,
 					(void) X509_PUBKEY_get0_param(
 					    (ASN1_OBJECT **)&alg, NULL, 0,
 					    NULL, key);
-#endif
 			}
 
 			if (alg == NULL)
@@ -2297,8 +2312,8 @@ OpenSSL_DecryptData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
     KMF_OID *AlgOID, KMF_DATA *ciphertext, KMF_DATA *output)
 {
 	KMF_RETURN		ret = KMF_OK;
-	RSA *rsa = NULL;
-	unsigned int in_len = 0, out_len = 0;
+	EVP_PKEY_CTX *pctx = NULL;
+	size_t in_len = 0, out_len = 0;
 	unsigned int total_decrypted = 0, modulus_len = 0;
 	uint8_t *in_data, *out_data;
 	int i, blocks;
@@ -2309,24 +2324,26 @@ OpenSSL_DecryptData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 	    output->Data == NULL)
 		return (KMF_ERR_BAD_PARAMETER);
 
-	if (key->keyalg == KMF_RSA) {
-		rsa = EVP_PKEY_get1_RSA((EVP_PKEY *)key->keyp);
-		modulus_len = RSA_size(rsa);
-	} else {
+	if (key->keyalg != KMF_RSA)
 		return (KMF_ERR_BAD_PARAMETER);
+
+	modulus_len = EVP_PKEY_size(key->keyp);
+	if ((pctx = EVP_PKEY_CTX_new(key->keyp, NULL)) == NULL ||
+	    EVP_PKEY_decrypt_init(pctx) <= 0 ||
+	    EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PADDING) <= 0) {
+		ret = KMF_ERR_INTERNAL;
+		goto cleanup;
 	}
 
 	blocks = ciphertext->Length/modulus_len;
 	out_data = output->Data;
 	in_data = ciphertext->Data;
-	out_len = modulus_len - 11;
 	in_len = modulus_len;
 
 	for (i = 0; i < blocks; i++) {
-		out_len  = RSA_private_decrypt(in_len,
-		    in_data, out_data, rsa, RSA_PKCS1_PADDING);
-
-		if (out_len == 0) {
+		out_len = modulus_len;
+		if (EVP_PKEY_decrypt(pctx, out_data, &out_len, in_data,
+		    in_len) <= 0 || out_len == 0) {
 			ret = KMF_ERR_INTERNAL;
 			goto cleanup;
 		}
@@ -2339,7 +2356,7 @@ OpenSSL_DecryptData(KMF_HANDLE_T handle, KMF_KEY_HANDLE *key,
 	output->Length = total_decrypted;
 
 cleanup:
-	RSA_free(rsa);
+	EVP_PKEY_CTX_free(pctx);
 	if (ret != KMF_OK)
 		output->Length = 0;
 
@@ -2487,15 +2504,6 @@ static X509 *ocsp_find_signer_sk(STACK_OF(X509) *certs, OCSP_BASICRESP *bs)
 	unsigned char tmphash[SHA_DIGEST_LENGTH];
 	const unsigned char *keyhash;
 	const ASN1_OCTET_STRING *pid;
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	OCSP_RESPID *id = bs->tbsResponseData->responderId;
-
-	if (id->type == V_OCSP_RESPID_NAME)
-		return (X509_find_by_subject(certs, id->value.byName));
-
-	pid = id->value.byKey;
-#else
 	const X509_NAME *pname;
 
 	if (OCSP_resp_get0_id(bs, &pid, &pname) == 0)
@@ -2503,7 +2511,6 @@ static X509 *ocsp_find_signer_sk(STACK_OF(X509) *certs, OCSP_BASICRESP *bs)
 
 	if (pname != NULL)
 		return (X509_find_by_subject(certs, (X509_NAME *)pname));
-#endif
 
 	/* Lookup by key hash */
 
@@ -2559,11 +2566,7 @@ check_response_signature(KMF_HANDLE_T handle, OCSP_BASICRESP *bs,
 	STACK_OF(X509) *cert_stack = NULL;
 	X509 *signer = NULL;
 	X509 *issuer = NULL;
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	EVP_PKEY *skey = NULL;
-#else
 	STACK_OF(X509) *cert_stack2 = NULL;
-#endif
 	unsigned char *ptmp;
 
 	if (bs == NULL || issuer_cert == NULL)
@@ -2619,15 +2622,6 @@ check_response_signature(KMF_HANDLE_T handle, OCSP_BASICRESP *bs,
 	}
 
 	/* Verify the signature of the response */
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	skey = X509_get_pubkey(signer);
-	if (skey == NULL) {
-		ret = KMF_ERR_OCSP_BAD_SIGNER;
-		goto end;
-	}
-
-	ret = OCSP_BASICRESP_verify(bs, skey, 0);
-#else
 	/*
 	 * Technique based on
 	 * https://mta.openssl.org/pipermail/openssl-users/
@@ -2644,7 +2638,6 @@ check_response_signature(KMF_HANDLE_T handle, OCSP_BASICRESP *bs,
 	}
 
 	ret = OCSP_basic_verify(bs, cert_stack2, NULL, OCSP_NOVERIFY);
-#endif
 
 	if (ret == 0) {
 		ret = KMF_ERR_OCSP_RESPONSE_SIGNATURE;
@@ -2660,15 +2653,9 @@ end:
 		X509_free(signer);
 	}
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	if (skey != NULL) {
-		EVP_PKEY_free(skey);
-	}
-#else
 	if (cert_stack2 != NULL) {
 		sk_X509_free(cert_stack2);
 	}
-#endif
 
 	if (cert_stack != NULL) {
 		sk_X509_free(cert_stack);
@@ -2865,9 +2852,9 @@ fetch_key(KMF_HANDLE_T handle, char *path, KMF_KEY_CLASS keyclass,
 			return (KMF_ERR_KEY_NOT_FOUND);
 		}
 		if (key != NULL) {
-			if (EVP_PKEY_get0_RSA(pkey) != NULL)
+			if (EVP_PKEY_base_id(pkey) == EVP_PKEY_RSA)
 				key->keyalg = KMF_RSA;
-			else if (EVP_PKEY_get0_DSA(pkey) != NULL)
+			else if (EVP_PKEY_base_id(pkey) == EVP_PKEY_DSA)
 				key->keyalg = KMF_DSA;
 
 			key->kstype = KMF_KEYSTORE_OPENSSL;
@@ -3060,6 +3047,7 @@ OpenSSL_FindKey(KMF_HANDLE_T handle, int numattr, KMF_ATTRIBUTE *attrlist)
 	goto out; \
 }
 
+#ifndef LIBRESSL_VERSION_NUMBER
 static int
 add_alias_to_bag(PKCS12_SAFEBAG *bag, X509 *xcert)
 {
@@ -3106,7 +3094,7 @@ add_cert_to_safe(X509 *sslcert, KMF_CREDENTIAL *cred,
 	}
 	/* Turn bag_stack of certs into encrypted authsafe. */
 	cert_authsafe = PKCS12_pack_p7encdata(
-	    NID_pbe_WithSHA1And40BitRC2_CBC,
+	    NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
 	    cred->cred, cred->credlen, NULL, 0,
 	    PKCS12_DEFAULT_ITER, bag_stack);
 
@@ -3166,6 +3154,39 @@ out:
 	return (key_authsafe);
 }
 
+static EVP_PKEY *
+ImportRawRSAKey(KMF_RAW_RSA_KEY *key)
+{
+	const ssl_bnparam_t bp[] = {
+		{ OSSL_PKEY_PARAM_RSA_N, &key->mod },
+		{ OSSL_PKEY_PARAM_RSA_E, &key->pubexp },
+		{ OSSL_PKEY_PARAM_RSA_D, &key->priexp },
+		{ OSSL_PKEY_PARAM_RSA_FACTOR1, &key->prime1 },
+		{ OSSL_PKEY_PARAM_RSA_FACTOR2, &key->prime2 },
+		{ OSSL_PKEY_PARAM_RSA_EXPONENT1, &key->exp1 },
+		{ OSSL_PKEY_PARAM_RSA_EXPONENT2, &key->exp2 },
+		{ OSSL_PKEY_PARAM_RSA_COEFFICIENT1, &key->coef },
+	};
+
+	return (ssl_pkey_fromdata("RSA", EVP_PKEY_KEYPAIR, bp,
+	    ARRAY_SIZE(bp)));
+}
+
+static EVP_PKEY *
+ImportRawDSAKey(KMF_RAW_DSA_KEY *key)
+{
+	const ssl_bnparam_t bp[] = {
+		{ OSSL_PKEY_PARAM_FFC_P, &key->prime },
+		{ OSSL_PKEY_PARAM_FFC_Q, &key->subprime },
+		{ OSSL_PKEY_PARAM_FFC_G, &key->base },
+		{ OSSL_PKEY_PARAM_PRIV_KEY, &key->value },
+		{ OSSL_PKEY_PARAM_PUB_KEY, &key->pubvalue },
+	};
+
+	return (ssl_pkey_fromdata("DSA", EVP_PKEY_KEYPAIR, bp,
+	    ARRAY_SIZE(bp)));
+}
+#else
 static EVP_PKEY *
 ImportRawRSAKey(KMF_RAW_RSA_KEY *key)
 {
@@ -3290,14 +3311,13 @@ cleanup:
 
 	return (newkey);
 }
+#endif
 
 static EVP_PKEY *
 raw_key_to_pkey(KMF_KEY_HANDLE *key)
 {
 	EVP_PKEY *pkey = NULL;
 	KMF_RAW_KEY_DATA *rawkey;
-	ASN1_TYPE *attr = NULL;
-	KMF_RETURN ret;
 
 	if (key == NULL || !key->israw)
 		return (NULL);
@@ -3318,41 +3338,23 @@ raw_key_to_pkey(KMF_KEY_HANDLE *key)
 		return (NULL);
 	}
 
-	if (rawkey->label != NULL) {
-		if ((attr = ASN1_TYPE_new()) == NULL) {
-			EVP_PKEY_free(pkey);
-			return (NULL);
-		}
-		attr->value.bmpstring = ASN1_STRING_type_new(V_ASN1_BMPSTRING);
-		(void) ASN1_STRING_set(attr->value.bmpstring, rawkey->label,
-		    strlen(rawkey->label));
-		attr->type = V_ASN1_BMPSTRING;
-		attr->value.ptr = (char *)attr->value.bmpstring;
-		ret = set_pkey_attrib(pkey, attr, NID_friendlyName);
-		if (ret != KMF_OK) {
-			EVP_PKEY_free(pkey);
-			ASN1_TYPE_free(attr);
-			return (NULL);
-		}
-	}
-	if (rawkey->id.Data != NULL) {
-		if ((attr = ASN1_TYPE_new()) == NULL) {
-			EVP_PKEY_free(pkey);
-			return (NULL);
-		}
-		attr->value.octet_string =
-		    ASN1_STRING_type_new(V_ASN1_OCTET_STRING);
-		attr->type = V_ASN1_OCTET_STRING;
-		(void) ASN1_STRING_set(attr->value.octet_string,
-		    rawkey->id.Data, rawkey->id.Length);
-		attr->value.ptr = (char *)attr->value.octet_string;
-		ret = set_pkey_attrib(pkey, attr, NID_localKeyID);
-		if (ret != KMF_OK) {
-			EVP_PKEY_free(pkey);
-			ASN1_TYPE_free(attr);
-			return (NULL);
-		}
-	}
+	return (pkey);
+}
+
+/*
+ * Returns a reference to the private key that the caller must release.
+ */
+static EVP_PKEY *
+key_handle_to_pkey(KMF_KEY_HANDLE *key)
+{
+	EVP_PKEY *pkey;
+
+	if (key->israw)
+		return (raw_key_to_pkey(key));
+
+	pkey = (EVP_PKEY *)key->keyp;
+	if (pkey != NULL && EVP_PKEY_up_ref(pkey) == 0)
+		return (NULL);
 	return (pkey);
 }
 
@@ -3368,10 +3370,7 @@ find_matching_key(X509 *xcert, int numkeys, KMF_KEY_HANDLE *keylist)
 	if (numkeys == 0 || keylist == NULL || xcert == NULL)
 		return (NULL);
 	for (i = 0; i < numkeys; i++) {
-		if (keylist[i].israw)
-			pkey = raw_key_to_pkey(&keylist[i]);
-		else
-			pkey = (EVP_PKEY *)keylist[i].keyp;
+		pkey = key_handle_to_pkey(&keylist[i]);
 		if (pkey != NULL) {
 			if (X509_check_private_key(xcert, pkey)) {
 				return (pkey);
@@ -3384,6 +3383,7 @@ find_matching_key(X509 *xcert, int numkeys, KMF_KEY_HANDLE *keylist)
 	return (pkey);
 }
 
+#ifndef LIBRESSL_VERSION_NUMBER
 static KMF_RETURN
 local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
     KMF_X509_DER_CERT *certlist, int numkeys, KMF_KEY_HANDLE *keylist,
@@ -3429,6 +3429,7 @@ local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
 			if (xcert == NULL) {
 				SET_ERROR(kmfh, ERR_get_error());
 				rv = KMF_ERR_ENCODING;
+				goto cleanup;
 			}
 			if (certlist[i].kmf_private.label != NULL) {
 				/* Set alias attribute */
@@ -3455,14 +3456,14 @@ local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
 				if (key_authsafe == NULL) {
 					X509_free(xcert);
 					EVP_PKEY_free(pkey);
-					goto cleanup;
+					goto fail;
 				}
 				/* Put the key safe into the Auth Safe */
 				if (!sk_PKCS7_push(authsafe_stack,
 				    key_authsafe)) {
 					X509_free(xcert);
 					EVP_PKEY_free(pkey);
-					goto cleanup;
+					goto fail;
 				}
 			}
 
@@ -3472,12 +3473,12 @@ local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
 			if (cert_authsafe == NULL) {
 				X509_free(xcert);
 				EVP_PKEY_free(pkey);
-				goto cleanup;
+				goto fail;
 			}
 			if (!sk_PKCS7_push(authsafe_stack, cert_authsafe)) {
 				X509_free(xcert);
 				EVP_PKEY_free(pkey);
-				goto cleanup;
+				goto fail;
 			}
 
 			X509_free(xcert);
@@ -3489,61 +3490,189 @@ local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
 		 * If only adding keys to the file.
 		 */
 		for (i = 0; i < numkeys; i++) {
-			EVP_PKEY *pkey = NULL;
-
-			if (keylist[i].israw)
-				pkey = raw_key_to_pkey(&keylist[i]);
-			else
-				pkey = (EVP_PKEY *)keylist[i].keyp;
+			EVP_PKEY *pkey = key_handle_to_pkey(&keylist[i]);
 
 			if (pkey == NULL)
 				continue;
 
 			key_authsafe = add_key_to_safe(pkey, cred,
 			    NULL, 0, NULL, 0);
+			EVP_PKEY_free(pkey);
 
-			if (key_authsafe == NULL) {
-				EVP_PKEY_free(pkey);
-				goto cleanup;
-			}
-			if (!sk_PKCS7_push(authsafe_stack, key_authsafe)) {
-				EVP_PKEY_free(pkey);
-				goto cleanup;
-			}
+			if (key_authsafe == NULL)
+				goto fail;
+			if (!sk_PKCS7_push(authsafe_stack, key_authsafe))
+				goto fail;
 		}
 	}
 	p12_elem = PKCS12_init(NID_pkcs7_data);
 	if (p12_elem == NULL) {
-		goto cleanup;
+		goto fail;
 	}
 
 	/* Put the PKCS#7 stack into the PKCS#12 element. */
 	if (!PKCS12_pack_authsafes(p12_elem, authsafe_stack)) {
-		goto cleanup;
+		goto fail;
 	}
 
 	/* Set the integrity MAC on the PKCS#12 element. */
 	if (!PKCS12_set_mac(p12_elem, cred->cred, cred->credlen,
 	    NULL, 0, PKCS12_DEFAULT_ITER, NULL)) {
-		goto cleanup;
+		goto fail;
 	}
 
 	/* Write the PKCS#12 element to the export file. */
 	if (!i2d_PKCS12_bio(bio, p12_elem)) {
-		goto cleanup;
+		goto fail;
 	}
-	PKCS12_free(p12_elem);
+	goto cleanup;
+
+fail:
+	SET_ERROR(kmfh, ERR_get_error());
+	rv = KMF_ERR_ENCODING;
 
 cleanup:
+	PKCS12_free(p12_elem);
+
 	/* Clear away the PKCS#7 stack, we're done with it. */
 	if (authsafe_stack)
 		sk_PKCS7_pop_free(authsafe_stack, PKCS7_free);
 
-	if (bio != NULL)
+	if (bio != NULL) {
 		(void) BIO_free_all(bio);
+		if (rv != KMF_OK)
+			(void) unlink(filename);
+	}
 
 	return (rv);
 }
+#else	/* LIBRESSL_VERSION_NUMBER */
+/*
+ * LibreSSL does not provide the functions needed to assemble a PKCS#12 file
+ * from individual bags. It only has PKCS12_create(), which takes one private
+ * key, the certificate that goes with it and any number of other
+ * certificates. An export that includes more than one private key is not
+ * possible.
+ */
+static KMF_RETURN
+local_export_pk12(KMF_HANDLE_T handle, KMF_CREDENTIAL *cred, int numcerts,
+    KMF_X509_DER_CERT *certlist, int numkeys, KMF_KEY_HANDLE *keylist,
+    char *filename)
+{
+	KMF_RETURN rv = KMF_OK;
+	KMF_HANDLE *kmfh = (KMF_HANDLE *)handle;
+	STACK_OF(X509) *others;
+	X509 *cert = NULL;
+	EVP_PKEY *pkey = NULL;
+	const char *label = NULL;
+	char *pass = NULL;
+	PKCS12 *p12 = NULL;
+	BIO *bio = NULL;
+	int i;
+
+	if (numcerts == 0 && numkeys == 0)
+		return (KMF_ERR_BAD_PARAMETER);
+	if (numcerts == 0 && numkeys > 1)
+		return (KMF_ERR_FUNCTION_NOT_FOUND);
+
+	if ((others = sk_X509_new_null()) == NULL)
+		return (KMF_ERR_MEMORY);
+
+	for (i = 0; i < numcerts; i++) {
+		const uchar_t *p = certlist[i].certificate.Data;
+		const char *certlabel = certlist[i].kmf_private.label;
+		X509 *xcert;
+		EVP_PKEY *key;
+
+		xcert = d2i_X509(NULL, &p, certlist[i].certificate.Length);
+		if (xcert == NULL) {
+			SET_ERROR(kmfh, ERR_get_error());
+			rv = KMF_ERR_ENCODING;
+			goto out;
+		}
+
+		key = find_matching_key(xcert, numkeys, keylist);
+		if (key != NULL) {
+			if (pkey != NULL) {
+				EVP_PKEY_free(key);
+				X509_free(xcert);
+				rv = KMF_ERR_FUNCTION_NOT_FOUND;
+				goto out;
+			}
+			/*
+			 * PKCS12_create() sets the friendlyName of this
+			 * certificate and its key from the label, so the
+			 * certificate is not given an alias as well.
+			 */
+			pkey = key;
+			cert = xcert;
+			label = certlabel;
+			continue;
+		}
+
+		if (certlabel != NULL) {
+			(void) X509_alias_set1(xcert,
+			    (const uchar_t *)certlabel, strlen(certlabel));
+		}
+		if (sk_X509_push(others, xcert) == 0) {
+			X509_free(xcert);
+			rv = KMF_ERR_MEMORY;
+			goto out;
+		}
+	}
+
+	if (numcerts == 0) {
+		pkey = key_handle_to_pkey(&keylist[0]);
+		if (pkey == NULL) {
+			rv = KMF_ERR_BAD_PARAMETER;
+			goto out;
+		}
+	}
+
+	if (cred->cred != NULL &&
+	    (pass = strndup(cred->cred, cred->credlen)) == NULL) {
+		rv = KMF_ERR_MEMORY;
+		goto out;
+	}
+
+	p12 = PKCS12_create(pass, label, pkey, cert, others,
+	    NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
+	    NID_pbe_WithSHA1And3_Key_TripleDES_CBC,
+	    PKCS12_DEFAULT_ITER, PKCS12_DEFAULT_ITER, 0);
+	if (p12 == NULL) {
+		SET_ERROR(kmfh, ERR_get_error());
+		rv = KMF_ERR_ENCODING;
+		goto out;
+	}
+
+	if ((bio = BIO_new_file(filename, "wb")) == NULL) {
+		SET_ERROR(kmfh, ERR_get_error());
+		rv = KMF_ERR_OPEN_FILE;
+		goto out;
+	}
+	if (i2d_PKCS12_bio(bio, p12) == 0) {
+		SET_ERROR(kmfh, ERR_get_error());
+		rv = KMF_ERR_ENCODING;
+	}
+
+out:
+	if (bio != NULL) {
+		(void) BIO_free_all(bio);
+		if (rv != KMF_OK)
+			(void) unlink(filename);
+	}
+	if (pass != NULL) {
+		explicit_bzero(pass, strlen(pass));
+		free(pass);
+	}
+	PKCS12_free(p12);
+	EVP_PKEY_free(pkey);
+	X509_free(cert);
+	sk_X509_pop_free(others, X509_free);
+
+	return (rv);
+}
+#endif	/* LIBRESSL_VERSION_NUMBER */
 
 KMF_RETURN
 openssl_build_pk12(KMF_HANDLE_T handle, int numcerts,
@@ -3671,6 +3800,7 @@ extract_pem(KMF_HANDLE *kmfh, char *issuer, char *subject, KMF_BIGINT *serial,
 {
 	KMF_RETURN rv = KMF_OK;
 	FILE *fp;
+	BIO *bio;
 	STACK_OF(X509_INFO) *x509_info_stack = NULL;
 	int i, ncerts = 0, matchcerts = 0;
 	EVP_PKEY *pkey = NULL;
@@ -3687,7 +3817,12 @@ extract_pem(KMF_HANDLE *kmfh, char *issuer, char *subject, KMF_BIGINT *serial,
 	if (fp == NULL)
 		return (KMF_ERR_OPEN_FILE);
 
-	x509_info_stack = PEM_X509_INFO_read(fp, NULL, NULL, pin);
+	if ((bio = BIO_new_fp(fp, BIO_NOCLOSE)) == NULL) {
+		(void) fclose(fp);
+		return (KMF_ERR_MEMORY);
+	}
+	x509_info_stack = PEM_X509_INFO_read_bio(bio, NULL, NULL, pin);
+	(void) BIO_free(bio);
 	if (x509_info_stack == NULL) {
 		(void) fclose(fp);
 		return (KMF_ERR_ENCODING);
@@ -3796,7 +3931,7 @@ err:
 
 static KMF_RETURN
 openssl_parse_bags(const STACK_OF(PKCS12_SAFEBAG) *bags, char *pin,
-    STACK_OF(EVP_PKEY) *keys, STACK_OF(X509) *certs)
+    STACK_OF(import_key_t) *keys, STACK_OF(X509) *certs)
 {
 	KMF_RETURN ret;
 	int i;
@@ -3813,34 +3948,63 @@ openssl_parse_bags(const STACK_OF(PKCS12_SAFEBAG) *bags, char *pin,
 	return (ret);
 }
 
-static KMF_RETURN
-set_pkey_attrib(EVP_PKEY *pkey, ASN1_TYPE *attrib, int nid)
+static void
+import_key_free(import_key_t *ik)
 {
-	X509_ATTRIBUTE *attr = NULL;
+	if (ik == NULL)
+		return;
+	EVP_PKEY_free(ik->ik_pkey);
+	free(ik->ik_label);
+	free(ik->ik_id.Data);
+	free(ik);
+}
 
-	if (pkey == NULL || attrib == NULL)
-		return (KMF_ERR_BAD_PARAMETER);
+/*
+ * The new object takes over the caller's reference to pkey, unless this
+ * fails.
+ */
+static import_key_t *
+import_key_new(EVP_PKEY *pkey, const ASN1_TYPE *fname, const ASN1_TYPE *keyid)
+{
+	import_key_t *ik;
 
-	attr = X509_ATTRIBUTE_create(nid, attrib->type, attrib->value.ptr);
-	if (attr != NULL) {
-		int i;
+	if ((ik = calloc(1, sizeof (*ik))) == NULL)
+		return (NULL);
 
-		if ((i = EVP_PKEY_get_attr_by_NID(pkey, nid, -1)) != -1)
-			(void) EVP_PKEY_delete_attr(pkey, i);
-		if (EVP_PKEY_add1_attr(pkey, attr) == 0) {
-			X509_ATTRIBUTE_free(attr);
-			return (KMF_ERR_MEMORY);
+	if (fname != NULL && fname->type == V_ASN1_BMPSTRING) {
+		char *label = OPENSSL_uni2asc(
+		    ASN1_STRING_get0_data(fname->value.bmpstring),
+		    ASN1_STRING_length(fname->value.bmpstring));
+
+		if (label != NULL) {
+			ik->ik_label = strdup(label);
+			OPENSSL_free(label);
+			if (ik->ik_label == NULL)
+				goto fail;
 		}
-	} else {
-		return (KMF_ERR_MEMORY);
 	}
 
-	return (KMF_OK);
+	if (keyid != NULL && keyid->type == V_ASN1_OCTET_STRING) {
+		size_t len = ASN1_STRING_length(keyid->value.octet_string);
+
+		if ((ik->ik_id.Data = malloc(len)) == NULL)
+			goto fail;
+		(void) memcpy(ik->ik_id.Data,
+		    ASN1_STRING_get0_data(keyid->value.octet_string), len);
+		ik->ik_id.Length = len;
+	}
+
+	ik->ik_pkey = pkey;
+	return (ik);
+
+fail:
+	import_key_free(ik);
+	return (NULL);
 }
 
 static KMF_RETURN
 openssl_parse_bag(PKCS12_SAFEBAG *bag, char *pass, int passlen,
-    STACK_OF(EVP_PKEY) *keylist, STACK_OF(X509) *certlist)
+    STACK_OF(import_key_t) *keylist, STACK_OF(X509) *certlist)
 {
 	KMF_RETURN ret = KMF_OK;
 	PKCS8_PRIV_KEY_INFO *p8 = NULL;
@@ -3926,41 +4090,23 @@ openssl_parse_bag(PKCS12_SAFEBAG *bag, char *pass, int passlen,
 	}
 
 	/*
-	 * Set the ID and/or FriendlyName attributes on the key.
+	 * Keep the ID and/or FriendlyName attributes with the key.
 	 * If converting to PKCS11 objects, these can translate to CKA_ID
 	 * and CKA_LABEL values.
 	 */
 	if (pkey != NULL && ret == KMF_OK) {
-		ASN1_TYPE *attr = NULL;
-		if (keyid != NULL && keyid->type == V_ASN1_OCTET_STRING) {
-			if ((attr = ASN1_TYPE_new()) == NULL)
-				return (KMF_ERR_MEMORY);
-			attr->value.octet_string =
-			    ASN1_STRING_dup(keyid->value.octet_string);
-			attr->type = V_ASN1_OCTET_STRING;
-			attr->value.ptr = (char *)attr->value.octet_string;
-			ret = set_pkey_attrib(pkey, attr, NID_localKeyID);
-			OPENSSL_free(attr);
-		}
+		import_key_t *ik = import_key_new(pkey, fname, keyid);
 
-		if (ret == KMF_OK && fname != NULL &&
-		    fname->type == V_ASN1_BMPSTRING) {
-			if ((attr = ASN1_TYPE_new()) == NULL)
-				return (KMF_ERR_MEMORY);
-			attr->value.bmpstring =
-			    ASN1_STRING_dup(fname->value.bmpstring);
-			attr->type = V_ASN1_BMPSTRING;
-			attr->value.ptr = (char *)attr->value.bmpstring;
-			ret = set_pkey_attrib(pkey, attr, NID_friendlyName);
-			OPENSSL_free(attr);
-		}
-
-		if (ret == KMF_OK && keylist != NULL &&
-		    sk_EVP_PKEY_push(keylist, pkey) == 0)
+		if (ik == NULL) {
 			ret = KMF_ERR_MEMORY;
+		} else {
+			pkey = NULL;
+			if (sk_import_key_t_push(keylist, ik) == 0) {
+				import_key_free(ik);
+				ret = KMF_ERR_MEMORY;
+			}
+		}
 	}
-	if (ret == KMF_OK && keylist != NULL)
-		pkey = NULL;
 end:
 	if (pkey != NULL)
 		EVP_PKEY_free(pkey);
@@ -3973,7 +4119,7 @@ end:
 }
 
 static KMF_RETURN
-openssl_pkcs12_parse(PKCS12 *p12, char *pin, STACK_OF(EVP_PKEY) *keys,
+openssl_pkcs12_parse(PKCS12 *p12, char *pin, STACK_OF(import_key_t) *keys,
     STACK_OF(X509) *certs, STACK_OF(X509) *ca)
 {
 	KMF_RETURN ret = KMF_OK;
@@ -4035,10 +4181,11 @@ out:
  */
 static KMF_RETURN
 extract_pkcs12(BIO *fbio, CK_UTF8CHAR *pin, CK_ULONG pinlen,
-    STACK_OF(EVP_PKEY) **priv_key, STACK_OF(X509) **certs, STACK_OF(X509) **ca)
+    STACK_OF(import_key_t) **priv_key, STACK_OF(X509) **certs,
+    STACK_OF(X509) **ca)
 {
 	PKCS12			*pk12, *pk12_tmp;
-	STACK_OF(EVP_PKEY)	*pkeylist = NULL;
+	STACK_OF(import_key_t)	*pkeylist = NULL;
 	STACK_OF(X509)		*xcertlist = NULL;
 	STACK_OF(X509)		*cacertlist = NULL;
 
@@ -4062,7 +4209,7 @@ extract_pkcs12(BIO *fbio, CK_UTF8CHAR *pin, CK_ULONG pinlen,
 		PKCS12_free(pk12);
 		return (KMF_ERR_MEMORY);
 	}
-	pkeylist = sk_EVP_PKEY_new_null();
+	pkeylist = sk_import_key_t_new_null();
 	if (pkeylist == NULL) {
 		sk_X509_pop_free(xcertlist, X509_free);
 		PKCS12_free(pk12);
@@ -4072,7 +4219,7 @@ extract_pkcs12(BIO *fbio, CK_UTF8CHAR *pin, CK_ULONG pinlen,
 	if (openssl_pkcs12_parse(pk12, (char *)pin, pkeylist, xcertlist,
 	    cacertlist) != KMF_OK) {
 		sk_X509_pop_free(xcertlist, X509_free);
-		sk_EVP_PKEY_pop_free(pkeylist, EVP_PKEY_free);
+		sk_import_key_t_pop_free(pkeylist, import_key_free);
 		PKCS12_free(pk12);
 		return (KMF_ERR_PKCS12_FORMAT);
 	}
@@ -4080,7 +4227,7 @@ extract_pkcs12(BIO *fbio, CK_UTF8CHAR *pin, CK_ULONG pinlen,
 	if (priv_key && pkeylist)
 		*priv_key = pkeylist;
 	else if (pkeylist)
-		sk_EVP_PKEY_pop_free(pkeylist, EVP_PKEY_free);
+		sk_import_key_t_pop_free(pkeylist, import_key_free);
 	if (certs && xcertlist)
 		*certs = xcertlist;
 	else if (xcertlist)
@@ -4117,12 +4264,47 @@ sslBN2KMFBN(BIGNUM *from, KMF_BIGINT *to)
 	return (rv);
 }
 
+#ifndef LIBRESSL_VERSION_NUMBER
 static KMF_RETURN
-exportRawRSAKey(RSA *rsa, KMF_RAW_KEY_DATA *key)
+ssl_pkey_todata(const EVP_PKEY *pkey, const ssl_bnparam_t *bp, uint_t nbp)
+{
+	KMF_RETURN rv = KMF_OK;
+	uint_t i;
+
+	for (i = 0; i < nbp && rv == KMF_OK; i++) {
+		BIGNUM *bn = NULL;
+
+		if (EVP_PKEY_get_bn_param(pkey, bp[i].sbp_name, &bn) == 0)
+			continue;
+		rv = sslBN2KMFBN(bn, bp[i].sbp_val);
+		BN_clear_free(bn);
+	}
+
+	return (rv);
+}
+#endif
+
+static KMF_RETURN
+exportRawRSAKey(EVP_PKEY *pkey, KMF_RAW_KEY_DATA *key)
 {
 	KMF_RETURN rv;
 	KMF_RAW_RSA_KEY *kmfkey = &key->rawdata.rsa;
+#ifndef LIBRESSL_VERSION_NUMBER
+	const ssl_bnparam_t bp[] = {
+		{ OSSL_PKEY_PARAM_RSA_N, &kmfkey->mod },
+		{ OSSL_PKEY_PARAM_RSA_E, &kmfkey->pubexp },
+		{ OSSL_PKEY_PARAM_RSA_D, &kmfkey->priexp },
+		{ OSSL_PKEY_PARAM_RSA_FACTOR1, &kmfkey->prime1 },
+		{ OSSL_PKEY_PARAM_RSA_FACTOR2, &kmfkey->prime2 },
+		{ OSSL_PKEY_PARAM_RSA_EXPONENT1, &kmfkey->exp1 },
+		{ OSSL_PKEY_PARAM_RSA_EXPONENT2, &kmfkey->exp2 },
+		{ OSSL_PKEY_PARAM_RSA_COEFFICIENT1, &kmfkey->coef },
+	};
 
+	(void) memset(kmfkey, 0, sizeof (KMF_RAW_RSA_KEY));
+	rv = ssl_pkey_todata(pkey, bp, ARRAY_SIZE(bp));
+#else
+	const RSA *rsa = EVP_PKEY_get0_RSA(pkey);
 	const BIGNUM *n, *e, *d, *p, *q, *dmp1, *dmpq, *iqmp;
 
 	RSA_get0_key(rsa, &n, &e, &d);
@@ -4160,25 +4342,32 @@ exportRawRSAKey(RSA *rsa, KMF_RAW_KEY_DATA *key)
 		if ((rv = sslBN2KMFBN((BIGNUM *)iqmp, &kmfkey->coef)) != KMF_OK)
 			goto cleanup;
 cleanup:
+#endif
 	if (rv != KMF_OK)
 		kmf_free_raw_key(key);
 	else
 		key->keytype = KMF_RSA;
 
-	/*
-	 * Free the reference to this key, SSL will not actually free
-	 * the memory until the refcount == 0, so this is safe.
-	 */
-	RSA_free(rsa);
-
 	return (rv);
 }
 
 static KMF_RETURN
-exportRawDSAKey(DSA *dsa, KMF_RAW_KEY_DATA *key)
+exportRawDSAKey(EVP_PKEY *pkey, KMF_RAW_KEY_DATA *key)
 {
 	KMF_RETURN rv;
 	KMF_RAW_DSA_KEY *kmfkey = &key->rawdata.dsa;
+#ifndef LIBRESSL_VERSION_NUMBER
+	const ssl_bnparam_t bp[] = {
+		{ OSSL_PKEY_PARAM_FFC_P, &kmfkey->prime },
+		{ OSSL_PKEY_PARAM_FFC_Q, &kmfkey->subprime },
+		{ OSSL_PKEY_PARAM_FFC_G, &kmfkey->base },
+		{ OSSL_PKEY_PARAM_PRIV_KEY, &kmfkey->value },
+	};
+
+	(void) memset(kmfkey, 0, sizeof (KMF_RAW_DSA_KEY));
+	rv = ssl_pkey_todata(pkey, bp, ARRAY_SIZE(bp));
+#else
+	const DSA *dsa = EVP_PKEY_get0_DSA(pkey);
 	const BIGNUM *p, *q, *g, *priv_key;
 
 	DSA_get0_pqg(dsa, &p, &q, &g);
@@ -4198,16 +4387,11 @@ exportRawDSAKey(DSA *dsa, KMF_RAW_KEY_DATA *key)
 		goto cleanup;
 
 cleanup:
+#endif
 	if (rv != KMF_OK)
 		kmf_free_raw_key(key);
 	else
 		key->keytype = KMF_DSA;
-
-	/*
-	 * Free the reference to this key, SSL will not actually free
-	 * the memory until the refcount == 0, so this is safe.
-	 */
-	DSA_free(dsa);
 
 	return (rv);
 }
@@ -4281,67 +4465,23 @@ static KMF_RETURN
 convertToRawKey(EVP_PKEY *pkey, KMF_RAW_KEY_DATA *key)
 {
 	KMF_RETURN rv = KMF_OK;
-	X509_ATTRIBUTE *attr;
-	RSA *rsa;
-	DSA *dsa;
-	int loc;
 
 	if (pkey == NULL || key == NULL)
 		return (KMF_ERR_BAD_PARAMETER);
 	/* Convert SSL key to raw key */
-	if ((rsa = EVP_PKEY_get1_RSA(pkey)) != NULL) {
-		rv = exportRawRSAKey(rsa, key);
+	if (EVP_PKEY_base_id(pkey) == EVP_PKEY_RSA) {
+		rv = exportRawRSAKey(pkey, key);
 		if (rv != KMF_OK)
 			return (rv);
-	} else if ((dsa = EVP_PKEY_get1_DSA(pkey)) != NULL) {
-		rv = exportRawDSAKey(dsa, key);
+	} else if (EVP_PKEY_base_id(pkey) == EVP_PKEY_DSA) {
+		rv = exportRawDSAKey(pkey, key);
 		if (rv != KMF_OK)
 			return (rv);
 	} else
 		return (KMF_ERR_BAD_PARAMETER);
 
-	/*
-	 * If friendlyName, add it to record.
-	 */
-
-	if ((loc = EVP_PKEY_get_attr_by_NID(pkey,
-	    NID_friendlyName, -1)) != -1 &&
-	    (attr = EVP_PKEY_get_attr(pkey, loc))) {
-		const ASN1_TYPE *ty = NULL;
-		int numattr = X509_ATTRIBUTE_count(attr);
-		if (numattr > 0) {
-			ty = X509_ATTRIBUTE_get0_type(attr, 0);
-		}
-		if (ty != NULL) {
-			key->label = OPENSSL_uni2asc(
-			    ASN1_STRING_get0_data(ty->value.bmpstring),
-			    ASN1_STRING_length(ty->value.bmpstring));
-		}
-	} else {
-		key->label = NULL;
-	}
-
-	/*
-	 * If KeyID, add it to record as a KMF_DATA object.
-	 */
-	if ((loc = EVP_PKEY_get_attr_by_NID(pkey,
-	    NID_localKeyID, -1)) != -1 &&
-	    (attr = EVP_PKEY_get_attr(pkey, loc)) != NULL) {
-		const ASN1_TYPE *ty = NULL;
-		int numattr = X509_ATTRIBUTE_count(attr);
-		if (numattr > 0)
-			ty = X509_ATTRIBUTE_get0_type(attr, 0);
-		key->id.Data = (uchar_t *)malloc(
-		    ASN1_STRING_length(ty->value.octet_string));
-		if (key->id.Data == NULL)
-			return (KMF_ERR_MEMORY);
-		(void) memcpy(key->id.Data,
-		    ASN1_STRING_get0_data(ty->value.octet_string),
-		    ASN1_STRING_length(ty->value.octet_string));
-		key->id.Length = ASN1_STRING_length(ty->value.octet_string);
-	} else {
-		(void) memset(&key->id, 0, sizeof (KMF_DATA));
-	}
+	key->label = NULL;
+	(void) memset(&key->id, 0, sizeof (KMF_DATA));
 
 	return (rv);
 }
@@ -4349,7 +4489,7 @@ convertToRawKey(EVP_PKEY *pkey, KMF_RAW_KEY_DATA *key)
 static KMF_RETURN
 convertPK12Objects(
 	KMF_HANDLE *kmfh,
-	STACK_OF(EVP_PKEY) *sslkeys,
+	STACK_OF(import_key_t) *sslkeys,
 	STACK_OF(X509) *sslcert,
 	STACK_OF(X509) *sslcacerts,
 	KMF_RAW_KEY_DATA **keylist, int *nkeys,
@@ -4359,11 +4499,17 @@ convertPK12Objects(
 	KMF_RAW_KEY_DATA key;
 	int i;
 
-	for (i = 0; sslkeys != NULL && i < sk_EVP_PKEY_num(sslkeys); i++) {
-		EVP_PKEY *pkey = sk_EVP_PKEY_value(sslkeys, i);
-		rv = convertToRawKey(pkey, &key);
-		if (rv == KMF_OK)
+	for (i = 0; sslkeys != NULL && i < sk_import_key_t_num(sslkeys); i++) {
+		import_key_t *ik = sk_import_key_t_value(sslkeys, i);
+
+		rv = convertToRawKey(ik->ik_pkey, &key);
+		if (rv == KMF_OK) {
+			key.label = ik->ik_label;
+			ik->ik_label = NULL;
+			key.id = ik->ik_id;
+			(void) memset(&ik->ik_id, 0, sizeof (KMF_DATA));
 			rv = add_key_to_list(keylist, &key, nkeys);
+		}
 
 		if (rv != KMF_OK)
 			return (rv);
@@ -4404,7 +4550,7 @@ openssl_import_objects(KMF_HANDLE *kmfh, char *filename, KMF_CREDENTIAL *cred,
 	KMF_RETURN	rv = KMF_OK;
 	KMF_ENCODE_FORMAT format;
 	BIO		*bio = NULL;
-	STACK_OF(EVP_PKEY)	*privkeys = NULL;
+	STACK_OF(import_key_t)	*privkeys = NULL;
 	STACK_OF(X509)		*certs = NULL;
 	STACK_OF(X509)		*cacerts = NULL;
 
@@ -4454,12 +4600,20 @@ openssl_import_objects(KMF_HANDLE *kmfh, char *filename, KMF_CREDENTIAL *cred,
 
 		/* Reached end of import file? */
 		if (rv == KMF_OK && pkey != NULL) {
-			privkeys = sk_EVP_PKEY_new_null();
-			if (privkeys == NULL) {
+			import_key_t *ik = import_key_new(pkey, NULL, NULL);
+
+			if (ik == NULL) {
+				EVP_PKEY_free(pkey);
 				rv = KMF_ERR_MEMORY;
 				goto end;
 			}
-			(void) sk_EVP_PKEY_push(privkeys, pkey);
+			privkeys = sk_import_key_t_new_null();
+			if (privkeys == NULL ||
+			    sk_import_key_t_push(privkeys, ik) == 0) {
+				import_key_free(ik);
+				rv = KMF_ERR_MEMORY;
+				goto end;
+			}
 			/* convert the certificate list here */
 			if (*ncerts > 0 && certlist != NULL) {
 				kmfcerts = (KMF_X509_DER_CERT *)calloc(*ncerts,
@@ -4488,13 +4642,66 @@ end:
 		(void) BIO_free(bio);
 
 	if (privkeys)
-		sk_EVP_PKEY_pop_free(privkeys, EVP_PKEY_free);
+		sk_import_key_t_pop_free(privkeys, import_key_free);
 	if (certs)
 		sk_X509_pop_free(certs, X509_free);
 	if (cacerts)
 		sk_X509_pop_free(cacerts, X509_free);
 
 	return (rv);
+}
+
+/* The DES weak and semi-weak keys */
+static const DES_cblock des_weak_keys[] = {
+	{ 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
+	{ 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe },
+	{ 0x1f, 0x1f, 0x1f, 0x1f, 0x0e, 0x0e, 0x0e, 0x0e },
+	{ 0xe0, 0xe0, 0xe0, 0xe0, 0xf1, 0xf1, 0xf1, 0xf1 },
+	{ 0x01, 0xfe, 0x01, 0xfe, 0x01, 0xfe, 0x01, 0xfe },
+	{ 0xfe, 0x01, 0xfe, 0x01, 0xfe, 0x01, 0xfe, 0x01 },
+	{ 0x1f, 0xe0, 0x1f, 0xe0, 0x0e, 0xf1, 0x0e, 0xf1 },
+	{ 0xe0, 0x1f, 0xe0, 0x1f, 0xf1, 0x0e, 0xf1, 0x0e },
+	{ 0x01, 0xe0, 0x01, 0xe0, 0x01, 0xf1, 0x01, 0xf1 },
+	{ 0xe0, 0x01, 0xe0, 0x01, 0xf1, 0x01, 0xf1, 0x01 },
+	{ 0x1f, 0xfe, 0x1f, 0xfe, 0x0e, 0xfe, 0x0e, 0xfe },
+	{ 0xfe, 0x1f, 0xfe, 0x1f, 0xfe, 0x0e, 0xfe, 0x0e },
+	{ 0x01, 0x1f, 0x01, 0x1f, 0x01, 0x0e, 0x01, 0x0e },
+	{ 0x1f, 0x01, 0x1f, 0x01, 0x0e, 0x01, 0x0e, 0x01 },
+	{ 0xe0, 0xfe, 0xe0, 0xfe, 0xf1, 0xfe, 0xf1, 0xfe },
+	{ 0xfe, 0xe0, 0xfe, 0xe0, 0xfe, 0xf1, 0xfe, 0xf1 },
+};
+
+static boolean_t
+des_random_key(DES_cblock key)
+{
+	uint_t i;
+
+	for (;;) {
+		boolean_t weak = B_FALSE;
+
+		if (RAND_bytes(key, sizeof (DES_cblock)) != 1)
+			return (B_FALSE);
+
+		for (i = 0; i < sizeof (DES_cblock); i++) {
+			uchar_t b = key[i] & 0xfe;
+			uchar_t par = b ^ (b >> 4);
+
+			par ^= par >> 2;
+			par ^= par >> 1;
+			key[i] = b | (~par & 1);
+		}
+
+		for (i = 0; i < ARRAY_SIZE(des_weak_keys); i++) {
+			if (memcmp(key, des_weak_keys[i],
+			    sizeof (DES_cblock)) == 0) {
+				weak = B_TRUE;
+				break;
+			}
+		}
+
+		if (!weak)
+			return (B_TRUE);
+	}
 }
 
 static KMF_RETURN
@@ -4507,7 +4714,8 @@ create_deskey(DES_cblock **deskey)
 		return (KMF_ERR_MEMORY);
 	}
 
-	if (DES_random_key(key) == 0) {
+	if (!des_random_key(*key)) {
+		explicit_bzero(key, sizeof (DES_cblock));
 		free(key);
 		return (KMF_ERR_KEYGEN_FAILED);
 	}

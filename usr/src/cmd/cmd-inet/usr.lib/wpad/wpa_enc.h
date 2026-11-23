@@ -21,7 +21,6 @@ extern "C" {
 #define	SHA1_MAC_LEN	SHA_DIGEST_LENGTH
 #define	MD5_MAC_LEN	MD5_DIGEST_LENGTH
 
-void aes_wrap(uint8_t *, int, uint8_t *, uint8_t *);
 int aes_unwrap(uint8_t *, int, uint8_t *, uint8_t *);
 
 void hmac_sha1_vector(unsigned char *, unsigned int,
@@ -36,7 +35,6 @@ void sha1_prf(unsigned char *, unsigned int,
 void pbkdf2_sha1(char *, char *, size_t, int, unsigned char *, size_t);
 
 void rc4_skip(uint8_t *, size_t, size_t, uint8_t *, size_t);
-void rc4(uint8_t *, size_t, uint8_t *, size_t);
 
 void hmac_md5_vector(uint8_t *, size_t, size_t,
     uint8_t *[], size_t *, uint8_t *);

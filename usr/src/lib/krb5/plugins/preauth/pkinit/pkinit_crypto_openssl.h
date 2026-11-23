@@ -51,10 +51,13 @@
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-#include <openssl/asn1_mac.h>
-#else
 #include <openssl/asn1t.h>
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "OpenSSL 3.0 or later, or LibreSSL, is required"
+#endif
+#ifndef LIBRESSL_VERSION_NUMBER
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
 #endif
 
 #include "pkinit.h"
@@ -115,9 +118,9 @@ struct _pkinit_identity_crypto_context {
 #define	C_SKIP_PKCS11_AUTH 0x4 /* User does not want to do PKCS11 auth */
 
 struct _pkinit_plg_crypto_context {
-    DH *dh_1024;
-    DH *dh_2048;
-    DH *dh_4096;
+    EVP_PKEY *dh_1024;
+    EVP_PKEY *dh_2048;
+    EVP_PKEY *dh_4096;
     ASN1_OBJECT *id_pkinit_authData;
     ASN1_OBJECT *id_pkinit_DHKeyData;
     ASN1_OBJECT *id_pkinit_rkeyData;
@@ -131,7 +134,7 @@ struct _pkinit_plg_crypto_context {
 
 struct _pkinit_req_crypto_context {
     X509 *received_cert;
-    DH *dh;
+    EVP_PKEY *dh;
 };
 
 #define CERT_MAGIC 0x53534c43
@@ -169,12 +172,11 @@ static krb5_error_code pkinit_init_pkcs11(pkinit_identity_crypto_context ctx);
 static void pkinit_fini_pkcs11(pkinit_identity_crypto_context ctx);
 
 static krb5_error_code pkinit_encode_dh_params
-	(const BIGNUM *, const BIGNUM *, const BIGNUM *,
-		unsigned char **, unsigned int *);
-static DH *pkinit_decode_dh_params
-	(DH **, unsigned char **, unsigned int );
+	(const EVP_PKEY *, unsigned char **, unsigned int *);
+static EVP_PKEY *pkinit_decode_dh_params
+	(unsigned char **, unsigned int );
 static int pkinit_check_dh_params
-	(const BIGNUM *p1, const BIGNUM *p2, const BIGNUM *g1,
+	(const EVP_PKEY *dh1, const BIGNUM *p2, const BIGNUM *g1,
 		const BIGNUM *q1);
 
 static krb5_error_code pkinit_sign_data
@@ -196,7 +198,7 @@ static krb5_error_code decode_data
 		EVP_PKEY *pkey, X509 *cert);
 
 #ifdef DEBUG_DH
-static void print_dh(DH *, char *);
+static void print_dh(EVP_PKEY *, char *);
 static void print_pubkey(BIGNUM *, char *);
 #endif
 
@@ -285,14 +287,9 @@ wrap_signeddata(unsigned char *data, unsigned int data_len,
 
 /* This handy macro borrowed from crypto/x509v3/v3_purp.c */
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-#define ku_reject(x, usage) \
-	(((x)->ex_flags & EXFLAG_KUSAGE) && !((x)->ex_kusage & (usage)))
-#else
 #define ku_reject(x, usage) \
 	((X509_get_extension_flags(x) & EXFLAG_KUSAGE) && \
 	!(X509_get_key_usage(x) & (usage)))
-#endif
 
 static char *
 pkinit_pkcs11_code_to_text(int err);

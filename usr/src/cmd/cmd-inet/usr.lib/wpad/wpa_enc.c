@@ -15,62 +15,10 @@
 #include <strings.h>
 #include <sys/types.h>
 
-#include <openssl/aes.h>
+#include <openssl/evp.h>
 #include <openssl/hmac.h>
-#include <openssl/rc4.h>
 
 #include "wpa_enc.h"
-
-/*
- * @kek: key encryption key (KEK)
- * @n: length of the wrapped key in 64-bit units; e.g., 2 = 128-bit = 16 bytes
- * @plain: plaintext key to be wrapped, n * 64 bit
- * @cipher: wrapped key, (n + 1) * 64 bit
- */
-void
-aes_wrap(uint8_t *kek, int n, uint8_t *plain, uint8_t *cipher)
-{
-	uint8_t *a, *r, b[16];
-	int i, j;
-	AES_KEY key;
-
-	a = cipher;
-	r = cipher + 8;
-
-	/* 1) Initialize variables. */
-	(void) memset(a, 0xa6, 8);
-	(void) memcpy(r, plain, 8 * n);
-
-	(void) AES_set_encrypt_key(kek, 128, &key);
-
-	/*
-	 * 2) Calculate intermediate values.
-	 * For j = 0 to 5
-	 * 	For i=1 to n
-	 * 		B = AES(K, A | R[i])
-	 * 		A = MSB(64, B) ^ t where t = (n*j)+i
-	 * 		R[i] = LSB(64, B)
-	 */
-	for (j = 0; j <= 5; j++) {
-		r = cipher + 8;
-		for (i = 1; i <= n; i++) {
-			(void) memcpy(b, a, 8);
-			(void) memcpy(b + 8, r, 8);
-			AES_encrypt(b, b, &key);
-			(void) memcpy(a, b, 8);
-			a[7] ^= n * j + i;
-			(void) memcpy(r, b + 8, 8);
-			r += 8;
-		}
-	}
-
-	/*
-	 * 3) Output the results.
-	 *
-	 * These are already in @cipher due to the location of temporary
-	 * variables.
-	 */
-}
 
 /*
  * @kek: key encryption key (KEK)
@@ -82,15 +30,21 @@ int
 aes_unwrap(uint8_t *kek, int n, uint8_t *cipher, uint8_t *plain)
 {
 	uint8_t a[8], *r, b[16];
-	int i, j;
-	AES_KEY key;
+	int i, j, outl;
+	EVP_CIPHER_CTX *ctx;
 
 	/* 1) Initialize variables. */
 	(void) memcpy(a, cipher, 8);
 	r = plain;
 	(void) memcpy(r, cipher + 8, 8 * n);
 
-	(void) AES_set_decrypt_key(kek, 128, &key);
+	if ((ctx = EVP_CIPHER_CTX_new()) == NULL)
+		return (-1);
+	if (EVP_DecryptInit_ex(ctx, EVP_aes_128_ecb(), NULL, kek, NULL) != 1 ||
+	    EVP_CIPHER_CTX_set_padding(ctx, 0) != 1) {
+		EVP_CIPHER_CTX_free(ctx);
+		return (-1);
+	}
 
 	/*
 	 * 2) Compute intermediate values.
@@ -107,12 +61,19 @@ aes_unwrap(uint8_t *kek, int n, uint8_t *cipher, uint8_t *plain)
 			b[7] ^= n * j + i;
 
 			(void) memcpy(b + 8, r, 8);
-			AES_decrypt(b, b, &key);
+			if (EVP_DecryptUpdate(ctx, b, &outl, b,
+			    sizeof (b)) != 1 || outl != sizeof (b)) {
+				explicit_bzero(b, sizeof (b));
+				EVP_CIPHER_CTX_free(ctx);
+				return (-1);
+			}
 			(void) memcpy(a, b, 8);
 			(void) memcpy(r, b + 8, 8);
 			r -= 8;
 		}
 	}
+	explicit_bzero(b, sizeof (b));
+	EVP_CIPHER_CTX_free(ctx);
 
 	/*
 	 * 3) Output results.
@@ -213,28 +174,31 @@ void
 rc4_skip(uint8_t *key, size_t keylen, size_t skip,
     uint8_t *data, size_t data_len)
 {
-	uint8_t *buf;
-	size_t buf_len;
+	uint8_t S[256], t;
+	uint_t i, j;
+	size_t k;
 
-	buf_len = skip + data_len;
-	buf = malloc(buf_len);
+	for (i = 0; i < 256; i++)
+		S[i] = i;
+	for (i = j = 0; i < 256; i++) {
+		j = (j + S[i] + key[i % keylen]) & 0xff;
+		t = S[i];
+		S[i] = S[j];
+		S[j] = t;
+	}
 
-	bzero(buf, buf_len);
-	bcopy(data, buf + skip, data_len);
+	i = j = 0;
+	for (k = 0; k < skip + data_len; k++) {
+		i = (i + 1) & 0xff;
+		j = (j + S[i]) & 0xff;
+		t = S[i];
+		S[i] = S[j];
+		S[j] = t;
+		if (k >= skip)
+			data[k - skip] ^= S[(S[i] + S[j]) & 0xff];
+	}
 
-	rc4(buf, buf_len, key, keylen);
-
-	bcopy(buf + skip, data, data_len);
-	free(buf);
-}
-
-void
-rc4(uint8_t *buf, size_t len, uint8_t *key, size_t key_len)
-{
-	RC4_KEY k;
-
-	RC4_set_key(&k, key_len, key);
-	RC4(&k, len, buf, buf);
+	explicit_bzero(S, sizeof (S));
 }
 
 void

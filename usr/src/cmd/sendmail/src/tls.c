@@ -23,18 +23,18 @@ SM_RCSID("@(#)$Id: tls.c,v 8.114 2009/08/10 15:11:09 ca Exp $")
 #  ifndef HASURANDOMDEV
 #   include <openssl/rand.h>
 #  endif /* ! HASURANDOMDEV */
-# if !TLS_NO_RSA
-#  include <openssl/rsa.h>
-static RSA *rsa_tmp = NULL;	/* temporary RSA key */
-# endif /* !TLS_NO_RSA */
 static int	tls_verify_cb __P((X509_STORE_CTX *, void *));
 static int x509_verify_cb __P((int, X509_STORE_CTX *));
 
 #  define CONST097 const
-#  if OPENSSL_VERSION_NUMBER >= 0x30000000L
-#   define OSSL3_CONST const
-#  else
+#  if !defined(LIBRESSL_VERSION_NUMBER) && \
+    OPENSSL_VERSION_NUMBER < 0x30000000L
+#   error "OpenSSL 3.0 or later, or LibreSSL, is required"
+#  endif
+#  ifdef LIBRESSL_VERSION_NUMBER
 #   define OSSL3_CONST
+#  else
+#   define OSSL3_CONST const
 #  endif
 static void	apps_ssl_info_cb __P((CONST097 SSL *, int , int));
 static bool	tls_ok_f __P((char *, char *, int));
@@ -43,48 +43,16 @@ static int	tls_verify_log __P((int, X509_STORE_CTX *, char *));
 
 # if !NO_DH
 #  include <openssl/dh.h>
-#  include <openssl/dsa.h>
+#  ifndef LIBRESSL_VERSION_NUMBER
+#   include <openssl/core_names.h>
+#   include <openssl/param_build.h>
+#   define SM_DH	EVP_PKEY
+#  else
+#   include <openssl/dsa.h>
+#   define SM_DH	DH
+#  endif
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-
-/*
- * This compatibility function is taken from
- * https://wiki.openssl.org/index.php/OpenSSL_1.1.0_Changes
- *     #Adding_forward-compatible_code_to_older_versions
- */
-
-#define DH_set0_pqg __DH_set0_pqg
-int __DH_set0_pqg(DH *dh, BIGNUM *p, BIGNUM *q, BIGNUM *g)
-{
-    /* If the fields p and g in d are NULL, the corresponding input
-     * parameters MUST be non-NULL.  q may remain NULL.
-     */
-    if ((dh->p == NULL && p == NULL)
-        || (dh->g == NULL && g == NULL))
-        return 0;
-
-    if (p != NULL) {
-        BN_free(dh->p);
-        dh->p = p;
-    }
-    if (q != NULL) {
-        BN_free(dh->q);
-        dh->q = q;
-    }
-    if (g != NULL) {
-        BN_free(dh->g);
-        dh->g = g;
-    }
-
-    if (q != NULL) {
-        dh->length = BN_num_bits(q);
-    }
-
-    return 1;
-}
-#endif
-
-static DH *get_dh512 __P((void));
+static SM_DH *get_dh512 __P((void));
 
 static unsigned char dh512_p[] =
 {
@@ -100,6 +68,42 @@ static unsigned char dh512_g[] =
 	0x02
 };
 
+#  ifndef LIBRESSL_VERSION_NUMBER
+static EVP_PKEY *
+get_dh512()
+{
+	EVP_PKEY *dh = NULL;
+	EVP_PKEY_CTX *pctx = NULL;
+	OSSL_PARAM_BLD *bld = NULL;
+	OSSL_PARAM *params = NULL;
+	BIGNUM *p, *g;
+
+	p = BN_bin2bn(dh512_p, sizeof(dh512_p), NULL);
+	g = BN_bin2bn(dh512_g, sizeof(dh512_g), NULL);
+	if (p != NULL && g != NULL &&
+	    (bld = OSSL_PARAM_BLD_new()) != NULL &&
+	    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_P, p) == 1 &&
+	    OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_G, g) == 1 &&
+	    (params = OSSL_PARAM_BLD_to_param(bld)) != NULL &&
+	    (pctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL)) != NULL &&
+	    EVP_PKEY_fromdata_init(pctx) == 1)
+	{
+		if (EVP_PKEY_fromdata(pctx, &dh, EVP_PKEY_KEY_PARAMETERS,
+		    params) != 1)
+		{
+			dh = NULL;
+		}
+	}
+
+	EVP_PKEY_CTX_free(pctx);
+	OSSL_PARAM_free(params);
+	OSSL_PARAM_BLD_free(bld);
+	BN_free(p);
+	BN_free(g);
+
+	return dh;
+}
+#  else
 static DH *
 get_dh512()
 {
@@ -121,6 +125,7 @@ get_dh512()
 
 	return dh;
 }
+#  endif
 # endif /* !NO_DH */
 
 
@@ -325,11 +330,6 @@ bool
 init_tls_library()
 {
 	/* basic TLS initialization, ignore result for now */
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	/* No longer available (nor necessary) in OpenSSL 1.1 */
-	SSL_library_init();
-	SSL_load_error_strings();
-#endif
 # if 0
 	/* this is currently a macro for SSL_library_init */
 	SSLeay_add_ssl_algorithms();
@@ -567,7 +567,7 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 	char *certfile, *keyfile, *cacertpath, *cacertfile, *dhparam;
 {
 # if !NO_DH
-	static DH *dh = NULL;
+	SM_DH *dh = NULL;
 # endif /* !NO_DH */
 	int r;
 	bool ok;
@@ -576,9 +576,6 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 # if _FFR_TLS_1
 	char *cf2, *kf2;
 # endif /* _FFR_TLS_1 */
-#  if SM_CONF_SHM
-	extern int ShmId;
-#  endif /* SM_CONF_SHM */
 	BIO *crl_file;
 	X509_CRL *crl;
 	X509_STORE *store;
@@ -814,46 +811,6 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 # endif /* TLS_NO_RSA */
 
 
-# if !TLS_NO_RSA
-	/*
-	**  Create a temporary RSA key
-	**  XXX  Maybe we shouldn't create this always (even though it
-	**  is only at startup).
-	**  It is a time-consuming operation and it is not always necessary.
-	**  maybe we should do it only on demand...
-	*/
-
-	if (bitset(TLS_I_RSA_TMP, req)
-#   if SM_CONF_SHM
-	    && ShmId != SM_SHM_NO_ID
-#   else /* SM_CONF_SHM */
-	    && 0	/* no shared memory: no need to generate key now */
-#   endif /* SM_CONF_SHM */
-	    )
-	{
-		BIGNUM *e = BN_new();
-		BN_set_word(e, RSA_F4);
-
-		if ((rsa_tmp = RSA_new()) == NULL || RSA_generate_key_ex(
-		    rsa_tmp, RSA_KEYLENGTH, e, NULL) == 0)
-		{
-			BN_free(e);
-			if (rsa_tmp != NULL)
-				RSA_free(rsa_tmp);
-			rsa_tmp = NULL;
-			if (LogLevel > 7)
-			{
-				sm_syslog(LOG_WARNING, NOQID,
-					  "STARTTLS=%s, error: RSA_generate_key failed",
-					  who);
-				if (LogLevel > 9)
-					tlslogerr(who);
-			}
-			return false;
-		}
-		BN_free(e);
-	}
-# endif /* !TLS_NO_RSA */
 
 	/*
 	**  load private key
@@ -971,7 +928,18 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 
 			if ((bio = BIO_new_file(dhparam, "r")) != NULL)
 			{
+#  ifndef LIBRESSL_VERSION_NUMBER
+				/* Skip parameters of any other type. */
+				while ((dh = PEM_read_bio_Parameters(bio,
+				    NULL)) != NULL &&
+				    !EVP_PKEY_is_a(dh, "DH") &&
+				    !EVP_PKEY_is_a(dh, "DHX"))
+				{
+					EVP_PKEY_free(dh);
+				}
+#  else
 				dh = PEM_read_bio_DHparams(bio, NULL, NULL, NULL);
+#  endif
 				BIO_free(bio);
 				if (dh == NULL && LogLevel > 7)
 				{
@@ -1000,6 +968,20 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 		}
 		if (dh == NULL && bitset(TLS_I_DH1024, req))
 		{
+#  ifndef LIBRESSL_VERSION_NUMBER
+			EVP_PKEY_CTX *pctx;
+
+			pctx = EVP_PKEY_CTX_new_from_name(NULL, "DHX", NULL);
+			if (pctx == NULL ||
+			    EVP_PKEY_paramgen_init(pctx) != 1 ||
+			    EVP_PKEY_CTX_set_dh_paramgen_prime_len(pctx,
+			    1024) != 1 ||
+			    EVP_PKEY_paramgen(pctx, &dh) != 1)
+			{
+				dh = NULL;
+			}
+			EVP_PKEY_CTX_free(pctx);
+#  else
 			DSA *dsa = NULL;
 
 			/* this takes a while! (7-130s on a 450MHz AMD K6-2) */
@@ -1011,6 +993,7 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 				dh = DSA_dup_DH(dsa);
 			if (dsa != NULL)
 				DSA_free(dsa);
+#  endif
 		}
 		else if (dh == NULL && bitset(TLS_I_DH512, req))
 			dh = get_dh512();
@@ -1032,15 +1015,24 @@ inittls(ctx, req, options, srv, certfile, keyfile, cacertpath, cacertfile, dhpar
 		}
 		else
 		{
+			int bits;
+
+#  ifndef LIBRESSL_VERSION_NUMBER
+			bits = EVP_PKEY_get_bits(dh);
+			if (SSL_CTX_set0_tmp_dh_pkey(*ctx, dh) != 1)
+				EVP_PKEY_free(dh);
+#  else
+			bits = 8 * DH_size(dh);
 			SSL_CTX_set_tmp_dh(*ctx, dh);
+			DH_free(dh);
+#  endif
 
 			/* important to avoid small subgroup attacks */
 			SSL_CTX_set_options(*ctx, SSL_OP_SINGLE_DH_USE);
 			if (LogLevel > 13)
 				sm_syslog(LOG_INFO, NOQID,
 					  "STARTTLS=%s, Diffie-Hellman init, key=%d bit (%c)",
-					  who, 8 * DH_size(dh), *dhparam);
-			DH_free(dh);
+					  who, bits, *dhparam);
 		}
 	}
 # endif /* !NO_DH */
@@ -1621,13 +1613,18 @@ tlslogerr(who)
 	char buf[256];
 #  define CP (const char **)
 
-#if OPENSSL_VERSION_NUMBER >= 0x10100000L
-	es = 0;
-#else
+#ifdef LIBRESSL_VERSION_NUMBER
 	es = CRYPTO_thread_id();
+#else
+	es = 0;
 #endif
+#ifndef LIBRESSL_VERSION_NUMBER
+	while ((l = ERR_get_error_all(CP &file, &line, NULL, CP &data, &flags))
+		!= 0)
+#else
 	while ((l = ERR_get_error_line_data(CP &file, &line, CP &data, &flags))
 		!= 0)
+#endif
 	{
 		sm_syslog(LOG_WARNING, NOQID,
 			  "STARTTLS=%s: %lu:%s:%s:%d:%s", who, es,

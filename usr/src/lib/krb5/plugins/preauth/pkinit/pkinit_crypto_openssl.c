@@ -67,18 +67,17 @@
 #include "pkinit_crypto_openssl.h"
 
 /*
- * Qualifiers for objects that OpenSSL accepts as const from version 1.1,
- * from version 3.0 and from version 4.0, respectively.
+ * Qualifiers for objects that OpenSSL accepts as const from version 3.0 and
+ * from version 4.0, respectively. LibreSSL reports version 2.0 and so takes
+ * neither.
  */
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-#define	OSSL11_CONST
-#else
-#define	OSSL11_CONST	const
-#endif
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-#define	OSSL3_CONST	const
-#else
+#ifdef LIBRESSL_VERSION_NUMBER
 #define	OSSL3_CONST
+#define	EVP_MD_CTX_get0_md	EVP_MD_CTX_md
+#define	ERR_raise(lib, reason)	\
+	ERR_put_error((lib), 0, (reason), __FILE__, __LINE__)
+#else
+#define	OSSL3_CONST	const
 #endif
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L
 #define	OSSL4_CONST	const
@@ -392,101 +391,6 @@ unsigned char pkinit_4096_dhprime[4096/8] = {
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-/*
- * Many things have changed in OpenSSL 1.1. The code in this file has been
- * updated to use the v1.1 APIs but some are new and require emulation
- * for older OpenSSL versions.
- */
-
-/* EVP_MD_CTX construct and destructor names have changed */
-
-#define EVP_MD_CTX_new EVP_MD_CTX_create
-#define EVP_MD_CTX_free EVP_MD_CTX_destroy
-
-/* ASN1_STRING_data is deprecated */
-#define ASN1_STRING_get0_data ASN1_STRING_data
-
-/* X509_STORE_CTX_trusted_stack is deprecated */
-#define X509_STORE_CTX_set0_trusted_stack X509_STORE_CTX_trusted_stack
-
-/* get_rfc2409_prime_1024() has been renamed. */
-#define BN_get_rfc2409_prime_1024 get_rfc2409_prime_1024
-
-#define OBJ_get0_data(o) ((o)->data)
-#define OBJ_length(o) ((o)->length)
-
-/* Some new DH functions that aren't in OpenSSL 1.0.x */
-#define DH_bits(dh) BN_num_bits((dh)->p);
-
-#define DH_set0_pqg(dh, p, q, g) __DH_set0_pqg(dh, p, q, g)
-static int
-__DH_set0_pqg(DH *dh, BIGNUM *p, BIGNUM *q, BIGNUM *g)
-{
-    if ((dh->p == NULL && p == NULL) || (dh->g == NULL && g == NULL))
-        return 0;
-
-    if (p != NULL) {
-        BN_free(dh->p);
-        dh->p = p;
-    }
-    if (q != NULL) {
-        BN_free(dh->q);
-        dh->q = q;
-    }
-    if (g != NULL) {
-        BN_free(dh->g);
-        dh->g = g;
-    }
-
-    if (q != NULL) {
-        dh->length = BN_num_bits(q);
-    }
-
-    return 1;
-}
-
-#define DH_get0_pqg(dh, p, q, g) __DH_get0_pqg(dh, p, q, g)
-static void
-__DH_get0_pqg(const DH *dh, const BIGNUM **p, const BIGNUM **q,
-    const BIGNUM **g)
-{
-    if (p != NULL)
-        *p = dh->p;
-    if (q != NULL)
-        *q = dh->q;
-    if (g != NULL)
-        *g = dh->g;
-}
-
-#define DH_set0_key(dh, pub, priv) __DH_set0_key(dh, pub, priv)
-static int
-__DH_set0_key(DH *dh, BIGNUM *pub_key, BIGNUM *priv_key)
-{
-    if (pub_key != NULL) {
-        BN_free(dh->pub_key);
-        dh->pub_key = pub_key;
-    }
-    if (priv_key != NULL) {
-        BN_free(dh->priv_key);
-        dh->priv_key = priv_key;
-    }
-
-    return 1;
-}
-
-#define DH_get0_key(dh, pub, priv) __DH_get0_key(dh, pub, priv)
-static void
-__DH_get0_key(const DH *dh, const BIGNUM **pub, const BIGNUM **priv)
-{
-    if (pub != NULL)
-        *pub = dh->pub_key;
-    if (priv != NULL)
-        *priv = dh->priv_key;
-}
-
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L || LIBRESSL_VERSION_NUMBER */
-
 krb5_error_code
 pkinit_init_plg_crypto(pkinit_plg_crypto_context *cryptoctx) {
 
@@ -610,8 +514,7 @@ pkinit_fini_req_crypto(pkinit_req_crypto_context req_cryptoctx)
 	return;
 
     pkiDebug("%s: freeing   ctx at %p\n", __FUNCTION__, req_cryptoctx);
-    if (req_cryptoctx->dh != NULL)
-      DH_free(req_cryptoctx->dh);
+    EVP_PKEY_free(req_cryptoctx->dh);
     if (req_cryptoctx->received_cert != NULL)
       X509_free(req_cryptoctx->received_cert);
 
@@ -747,10 +650,317 @@ pkinit_fini_pkinit_oids(pkinit_plg_crypto_context ctx)
     ASN1_OBJECT_free(ctx->id_kp_serverAuth);
 }
 
-static DH *
+#define	DH_BN_P		0
+#define	DH_BN_Q		1
+#define	DH_BN_G		2
+#define	DH_BN_PUB	3
+
+#ifndef LIBRESSL_VERSION_NUMBER
+static BIGNUM *
+dh_get1_bn(const EVP_PKEY *pkey, size_t which)
+{
+    static const char *names[] = {
+	[DH_BN_P] = OSSL_PKEY_PARAM_FFC_P,
+	[DH_BN_Q] = OSSL_PKEY_PARAM_FFC_Q,
+	[DH_BN_G] = OSSL_PKEY_PARAM_FFC_G,
+	[DH_BN_PUB] = OSSL_PKEY_PARAM_PUB_KEY
+    };
+    BIGNUM *bn = NULL;
+
+    if (EVP_PKEY_get_bn_param(pkey, names[which], &bn) != 1)
+	return NULL;
+    return bn;
+}
+
+static EVP_PKEY *
+dh_pkey_from_bn(const BIGNUM *p, const BIGNUM *q, const BIGNUM *g,
+    const BIGNUM *pub)
+{
+    OSSL_PARAM_BLD *bld;
+    OSSL_PARAM *params = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    int selection;
+
+    if ((bld = OSSL_PARAM_BLD_new()) == NULL)
+	return NULL;
+    if (OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_P, p) != 1 ||
+	OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_G, g) != 1) {
+	goto cleanup;
+    }
+    if (q != NULL &&
+	OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_Q, q) != 1) {
+	goto cleanup;
+    }
+    if (pub != NULL &&
+	OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PUB_KEY, pub) != 1) {
+	goto cleanup;
+    }
+    if ((params = OSSL_PARAM_BLD_to_param(bld)) == NULL)
+	goto cleanup;
+    if ((ctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL)) == NULL)
+	goto cleanup;
+    selection = (pub == NULL) ? EVP_PKEY_KEY_PARAMETERS : EVP_PKEY_PUBLIC_KEY;
+    if (EVP_PKEY_fromdata_init(ctx) != 1 ||
+	EVP_PKEY_fromdata(ctx, &pkey, selection, params) != 1) {
+	EVP_PKEY_free(pkey);
+	pkey = NULL;
+    }
+
+cleanup:
+    EVP_PKEY_CTX_free(ctx);
+    OSSL_PARAM_free(params);
+    OSSL_PARAM_BLD_free(bld);
+    return pkey;
+}
+
+static int
+dh_check_params(EVP_PKEY *pkey)
+{
+    EVP_PKEY_CTX *ctx;
+    int ret;
+
+    if ((ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL)) == NULL)
+	return 0;
+    ret = EVP_PKEY_param_check(ctx);
+    EVP_PKEY_CTX_free(ctx);
+    return (ret == 1) ? 1 : 0;
+}
+
+static int
+dh_check_pub_key(EVP_PKEY *pkey)
+{
+    EVP_PKEY_CTX *ctx;
+    int ret;
+
+    if ((ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL)) == NULL)
+	return 0;
+    ret = EVP_PKEY_public_check(ctx);
+    EVP_PKEY_CTX_free(ctx);
+    return (ret == 1) ? 1 : 0;
+}
+#else
+static BIGNUM *
+dh_get1_bn(const EVP_PKEY *pkey, size_t which)
+{
+    const DH *dh;
+    const BIGNUM *bn[4];
+
+    /* EVP_PKEY_get0_DH() takes a non-const key before LibreSSL 4.2 */
+    if ((dh = EVP_PKEY_get0_DH(__DECONST(EVP_PKEY *, pkey))) == NULL)
+	return NULL;
+    DH_get0_pqg(dh, &bn[DH_BN_P], &bn[DH_BN_Q], &bn[DH_BN_G]);
+    DH_get0_key(dh, &bn[DH_BN_PUB], NULL);
+    if (bn[which] == NULL)
+	return NULL;
+    return BN_dup(bn[which]);
+}
+
+static EVP_PKEY *
+dh_pkey_from_bn(const BIGNUM *p, const BIGNUM *q, const BIGNUM *g,
+    const BIGNUM *pub)
+{
+    DH *dh;
+    BIGNUM *dp = NULL, *dq = NULL, *dg = NULL, *dpub = NULL;
+    EVP_PKEY *pkey = NULL;
+
+    if ((dh = DH_new()) == NULL)
+	return NULL;
+    if ((dp = BN_dup(p)) == NULL || (dg = BN_dup(g)) == NULL)
+	goto cleanup;
+    if (q != NULL && (dq = BN_dup(q)) == NULL)
+	goto cleanup;
+    if (DH_set0_pqg(dh, dp, dq, dg) != 1)
+	goto cleanup;
+    dp = dq = dg = NULL;
+    if (pub != NULL) {
+	if ((dpub = BN_dup(pub)) == NULL || DH_set0_key(dh, dpub, NULL) != 1)
+	    goto cleanup;
+	dpub = NULL;
+    }
+    if ((pkey = EVP_PKEY_new()) == NULL)
+	goto cleanup;
+    if (EVP_PKEY_set1_DH(pkey, dh) != 1) {
+	EVP_PKEY_free(pkey);
+	pkey = NULL;
+    }
+
+cleanup:
+    BN_free(dp);
+    BN_free(dq);
+    BN_free(dg);
+    BN_free(dpub);
+    DH_free(dh);
+    return pkey;
+}
+
+static int
+dh_check_params(EVP_PKEY *pkey)
+{
+    DH *dh;
+    int codes = 0;
+
+    if ((dh = EVP_PKEY_get0_DH(pkey)) == NULL)
+	return 0;
+    if (DH_check(dh, &codes) != 1)
+	return 0;
+    return (codes == 0) ? 1 : 0;
+}
+
+static int
+dh_check_pub_key(EVP_PKEY *pkey)
+{
+    DH *dh;
+    const BIGNUM *pub;
+    int codes = 0;
+
+    if ((dh = EVP_PKEY_get0_DH(pkey)) == NULL)
+	return 0;
+    DH_get0_key(dh, &pub, NULL);
+    if (pub == NULL || DH_check_pub_key(dh, pub, &codes) != 1)
+	return 0;
+    return (codes == 0) ? 1 : 0;
+}
+#endif
+
+/*
+ * Retrieve copies of the requested components of a DH key, which the caller
+ * must free. q is optional in DH parameters and is NULL if absent.
+ */
+static int
+dh_get_bn(const EVP_PKEY *pkey, BIGNUM **p, BIGNUM **q, BIGNUM **g,
+    BIGNUM **pub)
+{
+    BIGNUM **bnp[] = {
+	[DH_BN_P] = p,
+	[DH_BN_Q] = q,
+	[DH_BN_G] = g,
+	[DH_BN_PUB] = pub
+    };
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(bnp); i++) {
+	if (bnp[i] != NULL)
+	    *bnp[i] = NULL;
+    }
+    for (i = 0; i < ARRAY_SIZE(bnp); i++) {
+	if (bnp[i] == NULL)
+	    continue;
+	*bnp[i] = dh_get1_bn(pkey, i);
+	if (*bnp[i] == NULL && i != DH_BN_Q)
+	    goto fail;
+    }
+    return 1;
+
+fail:
+    for (i = 0; i < ARRAY_SIZE(bnp); i++) {
+	if (bnp[i] != NULL) {
+	    BN_free(*bnp[i]);
+	    *bnp[i] = NULL;
+	}
+    }
+    return 0;
+}
+
+/* Build a DH public key in the same group as dh, with public value pub. */
+static EVP_PKEY *
+dh_peer_key(const EVP_PKEY *dh, const BIGNUM *pub)
+{
+    BIGNUM *p, *q, *g;
+    EVP_PKEY *pkey;
+
+    if (dh_get_bn(dh, &p, &q, &g, NULL) != 1)
+	return NULL;
+    pkey = dh_pkey_from_bn(p, q, g, pub);
+    BN_free(p);
+    BN_free(q);
+    BN_free(g);
+    return pkey;
+}
+
+#ifndef LIBRESSL_VERSION_NUMBER
+static EVP_PKEY *
+dh_generate_key(EVP_PKEY *params)
+{
+    EVP_PKEY_CTX *ctx;
+    EVP_PKEY *pkey = NULL;
+
+    if ((ctx = EVP_PKEY_CTX_new(params, NULL)) == NULL)
+	return NULL;
+    if (EVP_PKEY_keygen_init(ctx) <= 0 || EVP_PKEY_keygen(ctx, &pkey) <= 0) {
+	EVP_PKEY_free(pkey);
+	pkey = NULL;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    return pkey;
+}
+#else
+/*
+ * A key generated by LibreSSL's EVP_PKEY_keygen() does not include q, which
+ * the caller needs in order to encode the domain parameters.
+ */
+static EVP_PKEY *
+dh_generate_key(EVP_PKEY *params)
+{
+    BIGNUM *p, *q, *g;
+    EVP_PKEY *pkey;
+
+    if (dh_get_bn(params, &p, &q, &g, NULL) != 1)
+	return NULL;
+    pkey = dh_pkey_from_bn(p, q, g, NULL);
+    BN_free(p);
+    BN_free(q);
+    BN_free(g);
+    if (pkey != NULL && DH_generate_key(EVP_PKEY_get0_DH(pkey)) != 1) {
+	EVP_PKEY_free(pkey);
+	pkey = NULL;
+    }
+    return pkey;
+}
+#endif
+
+/*
+ * Compute the DH shared secret, left-padded with zeros to the size of the
+ * prime as RFC 4556 requires.
+ */
+static unsigned char *
+dh_derive(EVP_PKEY *key, EVP_PKEY *peer, unsigned int *lenp)
+{
+    EVP_PKEY_CTX *ctx;
+    unsigned char *buf = NULL;
+    size_t len, size;
+
+    if ((ctx = EVP_PKEY_CTX_new(key, NULL)) == NULL)
+	return NULL;
+    if (EVP_PKEY_derive_init(ctx) <= 0 ||
+	EVP_PKEY_derive_set_peer(ctx, peer) <= 0) {
+	goto cleanup;
+    }
+    size = EVP_PKEY_size(key);
+    if ((buf = malloc(size)) == NULL)
+	goto cleanup;
+    len = size;
+    if (EVP_PKEY_derive(ctx, buf, &len) <= 0 || len > size) {
+	explicit_bzero(buf, size);
+	free(buf);
+	buf = NULL;
+	goto cleanup;
+    }
+    if (len < size) {
+	(void) memmove(buf + size - len, buf, len);
+	(void) memset(buf, 0, size - len);
+    }
+    *lenp = size;
+
+cleanup:
+    EVP_PKEY_CTX_free(ctx);
+    return buf;
+}
+
+static EVP_PKEY *
 make_dhprime(uint8_t *prime, size_t len)
 {
-    DH *dh = NULL;
+    EVP_PKEY *dh = NULL;
     BIGNUM *p = NULL, *q = NULL, *g = NULL;
 
     if ((p = BN_bin2bn(prime, len, NULL)) == NULL)
@@ -761,14 +971,10 @@ make_dhprime(uint8_t *prime, size_t len)
 	goto cleanup;
     if ((g = BN_new()) == NULL)
 	goto cleanup;
-    if (!BN_set_word(g, DH_GENERATOR_2))
+    if (!BN_set_word(g, 2))
 	goto cleanup;
 
-    dh = DH_new();
-    if (dh == NULL)
-	goto cleanup;
-    DH_set0_pqg(dh, p, q, g);
-    p = g = q = NULL;
+    dh = dh_pkey_from_bn(p, q, g, NULL);
 
 cleanup:
     BN_free(p);
@@ -809,12 +1015,9 @@ cleanup:
 static void
 pkinit_fini_dh_params(pkinit_plg_crypto_context plgctx)
 {
-    if (plgctx->dh_1024 != NULL)
-	DH_free(plgctx->dh_1024);
-    if (plgctx->dh_2048 != NULL)
-	DH_free(plgctx->dh_2048);
-    if (plgctx->dh_4096 != NULL)
-	DH_free(plgctx->dh_4096);
+    EVP_PKEY_free(plgctx->dh_1024);
+    EVP_PKEY_free(plgctx->dh_2048);
+    EVP_PKEY_free(plgctx->dh_4096);
 
     plgctx->dh_1024 = plgctx->dh_2048 = plgctx->dh_4096 = NULL;
 }
@@ -1137,7 +1340,7 @@ cms_signeddata_create(krb5_context context,
 	EVP_MD_CTX_init(ctx);
 	EVP_DigestInit_ex(ctx, EVP_sha1(), NULL);
 	EVP_DigestUpdate(ctx, data, data_len);
-	md_tmp = EVP_MD_CTX_md(ctx);
+	md_tmp = EVP_MD_CTX_get0_md(ctx);
 	EVP_DigestFinal_ex(ctx, md_data, &md_len);
 	EVP_MD_CTX_free(ctx);
 	ctx = NULL;
@@ -2027,17 +2230,25 @@ crypto_retrieve_X509_sans(krb5_context context,
 
 	for (i = 0; i < num_sans; i++) {
 	    krb5_data name = { 0, 0, NULL };
+	    const ASN1_OBJECT *otype;
+	    const ASN1_TYPE *ovalue;
+	    char *upn;
 
 	    gen = sk_GENERAL_NAME_value(ialt, i);
 	    switch (gen->type) {
 	    case GEN_OTHERNAME:
-		name.length = ASN1_STRING_length(
-		    gen->d.otherName->value->value.sequence);
-		name.data = __DECONST(char *, ASN1_STRING_get0_data(
-		    gen->d.otherName->value->value.sequence));
+		otype = gen->d.otherName->type_id;
+		ovalue = gen->d.otherName->value;
 		if (princs != NULL
-		    && OBJ_cmp(plgctx->id_pkinit_san,
-			       gen->d.otherName->type_id) == 0) {
+		    && OBJ_cmp(plgctx->id_pkinit_san, otype) == 0) {
+		    if (ovalue->type != V_ASN1_SEQUENCE) {
+			pkiDebug("%s: id-pkinit-san name is not a sequence\n",
+				 __FUNCTION__);
+			continue;
+		    }
+		    name.length = ASN1_STRING_length(ovalue->value.sequence);
+		    name.data = __DECONST(char *,
+			ASN1_STRING_get0_data(ovalue->value.sequence));
 #ifdef DEBUG_ASN1
 		    print_buffer_bin((unsigned char *)name.data, name.length,
 				     "/tmp/pkinit_san");
@@ -2051,9 +2262,25 @@ crypto_retrieve_X509_sans(krb5_context context,
 			num_found++;
 		    }
 		} else if (upns != NULL
-			   && OBJ_cmp(plgctx->id_ms_san_upn,
-				      gen->d.otherName->type_id) == 0) {
-		    ret = krb5_parse_name(context, name.data, &upns[u]);
+			   && OBJ_cmp(plgctx->id_ms_san_upn, otype) == 0) {
+		    if (ovalue->type != V_ASN1_UTF8STRING) {
+			pkiDebug("%s: id-ms-san-upn name is not a UTF-8 "
+				 "string\n", __FUNCTION__);
+			continue;
+		    }
+		    name.length = ASN1_STRING_length(ovalue->value.utf8string);
+		    name.data = __DECONST(char *,
+			ASN1_STRING_get0_data(ovalue->value.utf8string));
+		    /* Prevent abuse of embedded null characters. */
+		    if (memchr(name.data, '\0', name.length) != NULL)
+			break;
+		    if ((upn = strndup(name.data, name.length)) == NULL) {
+			pkiDebug("%s: failed to duplicate ms-upn san value\n",
+				 __FUNCTION__);
+			break;
+		    }
+		    ret = krb5_parse_name(context, upn, &upns[u]);
+		    free(upn);
 		    if (ret) {
 			pkiDebug("%s: failed parsing ms-upn san value\n",
 				 __FUNCTION__);
@@ -2070,6 +2297,10 @@ crypto_retrieve_X509_sans(krb5_context context,
 		break;
 	    case GEN_DNS:
 		if (dnss != NULL) {
+		    /* Prevent abuse of embedded null characters. */
+		    if (memchr(ASN1_STRING_get0_data(gen->d.dNSName), '\0',
+			ASN1_STRING_length(gen->d.dNSName)) != NULL)
+			break;
 		    pkiDebug("%s: found dns name = %s\n", __FUNCTION__,
 			     ASN1_STRING_get0_data(gen->d.dNSName));
 		    dnss[d] = (unsigned char *)strdup((const char *)
@@ -2239,6 +2470,7 @@ pkinit_octetstring2key(krb5_context context,
     unsigned char counter;
     size_t keybytes, keylength, offset;
     krb5_data random_data;
+    EVP_MD_CTX *c = NULL;
 
 
     if ((buf = (unsigned char *) malloc(dh_key_len)) == NULL) {
@@ -2247,15 +2479,21 @@ pkinit_octetstring2key(krb5_context context,
     }
     (void) memset(buf, 0, dh_key_len);
 
+    if ((c = EVP_MD_CTX_new()) == NULL) {
+	retval = ENOMEM;
+	goto cleanup;
+    }
+
     counter = 0;
     offset = 0;
     do {
-	SHA_CTX c;
-
-	SHA1_Init(&c);
-	SHA1_Update(&c, &counter, 1);
-	SHA1_Update(&c, key, dh_key_len);
-	SHA1_Final(md, &c);
+	if (EVP_DigestInit_ex(c, EVP_sha1(), NULL) != 1 ||
+	    EVP_DigestUpdate(c, &counter, 1) != 1 ||
+	    EVP_DigestUpdate(c, key, dh_key_len) != 1 ||
+	    EVP_DigestFinal_ex(c, md, NULL) != 1) {
+	    retval = KRB5_CRYPTO_INTERNAL;
+	    goto cleanup;
+	}
 
 	if (dh_key_len - offset < sizeof(md))
 	    (void) memcpy(buf + offset, md, dh_key_len - offset);
@@ -2287,8 +2525,12 @@ pkinit_octetstring2key(krb5_context context,
     retval = krb5_c_random_to_key(context, etype, &random_data, key_block);
 
   cleanup:
-    if (buf != NULL)
+    EVP_MD_CTX_free(c);
+    explicit_bzero(md, sizeof(md));
+    if (buf != NULL) {
+	explicit_bzero(buf, dh_key_len);
 	free(buf);
+    }
     if (retval && key_block->contents != NULL && key_block->length != 0) {
 	(void) memset(key_block->contents, 0, key_block->length);
 	key_block->length = 0;
@@ -2311,17 +2553,11 @@ client_create_dh(krb5_context context,
 {
     krb5_error_code retval = KRB5KDC_ERR_PREAUTH_FAILED;
     unsigned char *buf = NULL;
-    int dh_err = 0;
     ASN1_INTEGER *asn_pub_key = NULL;
-    BIGNUM *p, *g, *q;
-    const BIGNUM *pub_key;
+    BIGNUM *pub_key = NULL;
+    EVP_PKEY *pkey;
 
     if (cryptoctx->dh == NULL) {
-	if ((cryptoctx->dh = DH_new()) == NULL)
-	    goto cleanup;
-	if ((g = BN_new()) == NULL || (q = BN_new()) == NULL)
-	    goto cleanup;
-
 	switch(dh_size) {
 	    case 1024:
 		pkiDebug("client uses 1024 DH keys\n");
@@ -2343,32 +2579,26 @@ client_create_dh(krb5_context context,
 		goto cleanup;
     }
 
-    DH_generate_key(cryptoctx->dh);
-    DH_get0_key(cryptoctx->dh, &pub_key, NULL);
+    if ((pkey = dh_generate_key(cryptoctx->dh)) == NULL)
+	goto cleanup;
+    EVP_PKEY_free(cryptoctx->dh);
+    cryptoctx->dh = pkey;
+
+    if (dh_get_bn(cryptoctx->dh, NULL, NULL, NULL, &pub_key) != 1)
+	goto cleanup;
 
 /* Solaris Kerberos */
 #ifdef DEBUG
-    DH_check(cryptoctx->dh, &dh_err);
-    if (dh_err != 0) {
-	pkiDebug("Warning: dh_check failed with %d\n", dh_err);
-	if (dh_err & DH_CHECK_P_NOT_PRIME)
-	    pkiDebug("p value is not prime\n");
-	if (dh_err & DH_CHECK_P_NOT_SAFE_PRIME)
-	    pkiDebug("p value is not a safe prime\n");
-	if (dh_err & DH_UNABLE_TO_CHECK_GENERATOR)
-	    pkiDebug("unable to check the generator value\n");
-	if (dh_err & DH_NOT_SUITABLE_GENERATOR)
-	    pkiDebug("the g value is not a generator\n");
-    }
+    if (dh_check_params(cryptoctx->dh) != 1)
+	pkiDebug("Warning: dh_check failed\n");
 #endif
 #ifdef DEBUG_DH
     print_dh(cryptoctx->dh, "client's DH params\n");
     print_pubkey(pub_key, "client's pub_key=");
 #endif
 
-    DH_check_pub_key(cryptoctx->dh, pub_key, &dh_err);
-    if (dh_err != 0) {
-	pkiDebug("dh_check_pub_key failed with %d\n", dh_err);
+    if (dh_check_pub_key(cryptoctx->dh) != 1) {
+	pkiDebug("dh_check_pub_key failed\n");
 	goto cleanup;
     }
 
@@ -2376,9 +2606,7 @@ client_create_dh(krb5_context context,
     /* aglo: usually we could just call i2d_DHparams to encode DH params
      * however, PKINIT requires RFC3279 encoding and openssl does pkcs#3.
      */
-    DH_get0_pqg(cryptoctx->dh, (const BIGNUM **)&p, (const BIGNUM **)&q,
-	(const BIGNUM **)&g);
-    retval = pkinit_encode_dh_params(p, g, q, dh_params, dh_params_len);
+    retval = pkinit_encode_dh_params(cryptoctx->dh, dh_params, dh_params_len);
     if (retval)
 	goto cleanup;
 
@@ -2388,6 +2616,7 @@ client_create_dh(krb5_context context,
      * subjectPublicKey component (a BIT STRING) of the SubjectPublicKeyInfo
      * data element
      */
+    retval = KRB5KDC_ERR_PREAUTH_FAILED;
     if ((asn_pub_key = BN_to_ASN1_INTEGER(pub_key, NULL)) == NULL)
 	goto cleanup;
     *dh_pubkey_len = i2d_ASN1_INTEGER(asn_pub_key, NULL);
@@ -2400,13 +2629,13 @@ client_create_dh(krb5_context context,
 
     if (asn_pub_key != NULL)
 	ASN1_INTEGER_free(asn_pub_key);
+    BN_free(pub_key);
 
     retval = 0;
     return retval;
 
   cleanup:
-    if (cryptoctx->dh != NULL)
-	DH_free(cryptoctx->dh);
+    EVP_PKEY_free(cryptoctx->dh);
     cryptoctx->dh = NULL;
     if (*dh_params != NULL)
 	free(*dh_params);
@@ -2416,6 +2645,7 @@ client_create_dh(krb5_context context,
     *dh_pubkey = NULL;
     if (asn_pub_key != NULL)
 	ASN1_INTEGER_free(asn_pub_key);
+    BN_free(pub_key);
 
     return retval;
 }
@@ -2435,6 +2665,7 @@ client_process_dh(krb5_context context,
     krb5_error_code retval = KRB5_PREAUTH_FAILED;
     BIGNUM *server_pub_key = NULL;
     ASN1_INTEGER *pub_key = NULL;
+    EVP_PKEY *server_key = NULL;
     const unsigned char *p = NULL;
     unsigned char *data = NULL;
     long data_len;
@@ -2449,19 +2680,20 @@ client_process_dh(krb5_context context,
 	goto cleanup;
     }
 
-    *client_key_len = DH_size(cryptoctx->dh);
-    if ((*client_key = (unsigned char *)
-	    malloc((size_t) *client_key_len)) == NULL) {
-	retval = ENOMEM;
-	goto cleanup;
-    }
     p = data;
     if ((pub_key = d2i_ASN1_INTEGER(NULL, &p, data_len)) == NULL)
 	goto cleanup;
     if ((server_pub_key = ASN1_INTEGER_to_BN(pub_key, NULL)) == NULL)
 	goto cleanup;
+    /* The KDC can reply with DH to a request that did not use it. */
+    if (cryptoctx->dh == NULL)
+	goto cleanup;
+    if ((server_key = dh_peer_key(cryptoctx->dh, server_pub_key)) == NULL)
+	goto cleanup;
 
-    DH_compute_key(*client_key, server_pub_key, cryptoctx->dh);
+    *client_key = dh_derive(cryptoctx->dh, server_key, client_key_len);
+    if (*client_key == NULL)
+	goto cleanup;
 #ifdef DEBUG_DH
     print_pubkey(server_pub_key, "server's pub_key=");
     pkiDebug("client secret key (%d)= ", *client_key_len);
@@ -2469,8 +2701,8 @@ client_process_dh(krb5_context context,
 #endif
 
     retval = 0;
-    if (server_pub_key != NULL)
-	BN_free(server_pub_key);
+    BN_free(server_pub_key);
+    EVP_PKEY_free(server_key);
     if (pub_key != NULL)
 	ASN1_INTEGER_free(pub_key);
     if (data != NULL)
@@ -2479,9 +2711,8 @@ client_process_dh(krb5_context context,
     return retval;
 
   cleanup:
-    if (*client_key != NULL)
-	free(*client_key);
-    *client_key = NULL;
+    BN_free(server_pub_key);
+    EVP_PKEY_free(server_key);
     if (pub_key != NULL)
 	ASN1_INTEGER_free(pub_key);
     if (data != NULL)
@@ -2499,21 +2730,21 @@ server_check_dh(krb5_context context,
 		krb5_octet_data *dh_params,
 		int minbits)
 {
-    DH *dh = NULL;
+    EVP_PKEY *dh = NULL;
     unsigned char *tmp = NULL;
     int dh_prime_bits;
     krb5_error_code retval = KRB5KDC_ERR_DH_KEY_PARAMETERS_NOT_ACCEPTED;
-    const BIGNUM *p, *g, *q, *p2;
+    BIGNUM *p = NULL, *g = NULL, *q = NULL;
 
     tmp = dh_params->data;
-    dh = DH_new();
-    dh = pkinit_decode_dh_params(&dh, &tmp, dh_params->length);
+    dh = pkinit_decode_dh_params(&tmp, dh_params->length);
     if (dh == NULL) {
 	pkiDebug("failed to decode dhparams\n");
 	goto cleanup;
     }
 
-    DH_get0_pqg(dh, &p, &q, &g);
+    if (dh_get_bn(dh, &p, &q, &g, NULL) != 1)
+	goto cleanup;
 
     /* KDC SHOULD check to see if the key parameters satisfy its policy */
     dh_prime_bits = BN_num_bits(p);
@@ -2524,31 +2755,31 @@ server_check_dh(krb5_context context,
     }
 
     /* check dhparams is group 2 */
-    DH_get0_pqg(cryptoctx->dh_1024, &p2, NULL, NULL);
-    if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+    if (pkinit_check_dh_params(cryptoctx->dh_1024, p, g, q) == 0) {
 	retval = 0;
 	goto cleanup;
     }
 
     /* check dhparams is group 14 */
-    DH_get0_pqg(cryptoctx->dh_2048, &p2, NULL, NULL);
-    if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+    if (pkinit_check_dh_params(cryptoctx->dh_2048, p, g, q) == 0) {
 	retval = 0;
 	goto cleanup;
     }
 
     /* check dhparams is group 16 */
-    DH_get0_pqg(cryptoctx->dh_4096, &p2, NULL, NULL);
-    if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+    if (pkinit_check_dh_params(cryptoctx->dh_4096, p, g, q) == 0) {
 	retval = 0;
 	goto cleanup;
     }
 
   cleanup:
+    BN_free(p);
+    BN_free(q);
+    BN_free(g);
     if (retval == 0)
 	req_cryptoctx->dh = dh;
     else
-	DH_free(dh);
+	EVP_PKEY_free(dh);
 
     return retval;
 }
@@ -2569,20 +2800,10 @@ server_process_dh(krb5_context context,
 {
     /* Solaris Kerberos */
     krb5_error_code retval = KRB5KRB_ERR_GENERIC;
-    DH *dh = NULL, *dh_server = NULL;
-    const BIGNUM *p, *g, *q, *s_pub_key;
-    BIGNUM *pub_key;
+    EVP_PKEY *client_key = NULL, *dh_server = NULL;
+    BIGNUM *pub_key = NULL, *s_pub_key = NULL;
     unsigned char *s = NULL;
     ASN1_INTEGER *asn_pub_key = NULL;
-
-    /* get client's received DH parameters that we saved in server_check_dh */
-    dh = cryptoctx->dh;
-
-    dh_server = DH_new();
-    if (dh_server == NULL)
-	goto cleanup;
-    DH_get0_pqg(dh, &p, &g, &q);
-    DH_set0_pqg(dh_server, BN_dup(p), BN_dup(g), BN_dup(q));
 
     /* decode client's public key */
     s = data;
@@ -2591,21 +2812,24 @@ server_process_dh(krb5_context context,
     if (asn_pub_key == NULL)
 	goto cleanup;
     pub_key = ASN1_INTEGER_to_BN(asn_pub_key, NULL);
+    ASN1_INTEGER_free(asn_pub_key);
+    asn_pub_key = NULL;
     if (pub_key == NULL)
 	goto cleanup;
-    DH_set0_key(dh, pub_key, NULL);
-    ASN1_INTEGER_free(asn_pub_key);
 
-    if (!DH_generate_key(dh_server))
+    /* client's DH parameters were saved in server_check_dh */
+    if ((client_key = dh_peer_key(cryptoctx->dh, pub_key)) == NULL)
+	goto cleanup;
+
+    if ((dh_server = dh_generate_key(cryptoctx->dh)) == NULL)
 	goto cleanup;
 
     /* generate DH session key */
-    *server_key_len = DH_size(dh_server);
-    if ((*server_key = (unsigned char *) malloc((size_t)*server_key_len))
-	== NULL)
-	    goto cleanup;
-    DH_compute_key(*server_key, pub_key, dh_server);
-    DH_get0_key(dh_server, &s_pub_key, NULL);
+    *server_key = dh_derive(dh_server, client_key, server_key_len);
+    if (*server_key == NULL)
+	goto cleanup;
+    if (dh_get_bn(dh_server, NULL, NULL, NULL, &s_pub_key) != 1)
+	goto cleanup;
 
 #ifdef DEBUG_DH
     print_dh(dh_server, "client&server's DH params\n");
@@ -2629,22 +2853,25 @@ server_process_dh(krb5_context context,
 	== NULL)
 	    goto cleanup;
     i2d_ASN1_INTEGER(asn_pub_key, &s);
-    if (asn_pub_key != NULL)
-	ASN1_INTEGER_free(asn_pub_key);
 
     retval = 0;
 
-    if (dh_server != NULL)
-	DH_free(dh_server);
-    return retval;
-
   cleanup:
-    if (dh_server != NULL)
-	DH_free(dh_server);
-    if (*dh_pubkey != NULL)
+    if (asn_pub_key != NULL)
+	ASN1_INTEGER_free(asn_pub_key);
+    BN_free(pub_key);
+    BN_free(s_pub_key);
+    EVP_PKEY_free(client_key);
+    EVP_PKEY_free(dh_server);
+    if (retval != 0) {
 	free(*dh_pubkey);
-    if (*server_key != NULL)
-	free(*server_key);
+	*dh_pubkey = NULL;
+	if (*server_key != NULL) {
+	    explicit_bzero(*server_key, *server_key_len);
+	    free(*server_key);
+	    *server_key = NULL;
+	}
+    }
 
     return retval;
 }
@@ -2663,16 +2890,6 @@ openssl_init()
     ret = k5_mutex_lock(&init_mutex);
     if (ret == 0) {
 	if (!did_init) {
-	    /* initialize openssl routines */
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	    /*
-	     * As of version 1.1.0, OpenSSL will automatically allocate
-	     * resources as-needed.
-	     */
-	    CRYPTO_malloc_init();
-	    ERR_load_crypto_strings();
-	    OpenSSL_add_all_algorithms();
-#endif
 	    did_init++;
 	}
 	k5_mutex_unlock(&init_mutex);
@@ -2681,14 +2898,17 @@ openssl_init()
 }
 
 static krb5_error_code
-pkinit_encode_dh_params(const BIGNUM *p, const BIGNUM *g, const BIGNUM *q,
-			unsigned char **buf, unsigned int *buf_len)
+pkinit_encode_dh_params(const EVP_PKEY *dh, unsigned char **buf,
+			unsigned int *buf_len)
 {
     krb5_error_code retval = KRB5KDC_ERR_PREAUTH_FAILED;
     int bufsize = 0, r = 0;
     unsigned char *tmp = NULL;
     ASN1_INTEGER *ap = NULL, *ag = NULL, *aq = NULL;
+    BIGNUM *p = NULL, *g = NULL, *q = NULL;
 
+    if (dh_get_bn(dh, &p, &q, &g, NULL) != 1 || q == NULL)
+	goto cleanup;
     if ((ap = BN_to_ASN1_INTEGER(p, NULL)) == NULL)
 	goto cleanup;
     if ((ag = BN_to_ASN1_INTEGER(g, NULL)) == NULL)
@@ -2716,6 +2936,9 @@ pkinit_encode_dh_params(const BIGNUM *p, const BIGNUM *g, const BIGNUM *q,
     retval = 0;
 
 cleanup:
+    BN_free(p);
+    BN_free(q);
+    BN_free(g);
     if (ap != NULL)
 	ASN1_INTEGER_free(ap);
     if (ag != NULL)
@@ -2725,69 +2948,6 @@ cleanup:
 
     return retval;
 }
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-
-static DH *
-pkinit_decode_dh_params(DH ** a, unsigned char **pp, unsigned int len)
-{
-    ASN1_INTEGER ai, *aip = NULL;
-    long length = (long) len;
-
-    M_ASN1_D2I_vars(a, DH *, DH_new);
-
-    M_ASN1_D2I_Init();
-    M_ASN1_D2I_start_sequence();
-    aip = &ai;
-    ai.data = NULL;
-    ai.length = 0;
-    M_ASN1_D2I_get_x(ASN1_INTEGER, aip, d2i_ASN1_INTEGER);
-    if (aip == NULL)
-	return NULL;
-    else {
-	(*a)->p = ASN1_INTEGER_to_BN(aip, NULL);
-	if ((*a)->p == NULL)
-	    return NULL;
-	if (ai.data != NULL) {
-	    OPENSSL_free(ai.data);
-	    ai.data = NULL;
-	    ai.length = 0;
-	}
-    }
-    M_ASN1_D2I_get_x(ASN1_INTEGER, aip, d2i_ASN1_INTEGER);
-    if (aip == NULL)
-	return NULL;
-    else {
-	(*a)->g = ASN1_INTEGER_to_BN(aip, NULL);
-	if ((*a)->g == NULL)
-	    return NULL;
-	if (ai.data != NULL) {
-	    OPENSSL_free(ai.data);
-	    ai.data = NULL;
-	    ai.length = 0;
-	}
-
-    }
-    M_ASN1_D2I_get_x(ASN1_INTEGER, aip, d2i_ASN1_INTEGER);
-    if (aip == NULL)
-	return NULL;
-    else {
-	(*a)->q = ASN1_INTEGER_to_BN(aip, NULL);
-	if ((*a)->q == NULL)
-	    return NULL;
-	if (ai.data != NULL) {
-	    OPENSSL_free(ai.data);
-	    ai.data = NULL;
-	    ai.length = 0;
-	}
-
-    }
-    M_ASN1_D2I_end_sequence();
-    M_ASN1_D2I_Finish(a, DH_free, 0);
-
-}
-
-#else
 
 /*
  * This is taken from the internal dh_asn1.c file in OpenSSL 1.1, modified to
@@ -2820,29 +2980,21 @@ ASN1_SEQUENCE(DHxparams) = {
     ASN1_OPT(int_dhx942_dh, vparams, DHvparams),
 } static_ASN1_SEQUENCE_END_name(int_dhx942_dh, DHxparams)
 
-static DH *
-pkinit_decode_dh_params(DH **a, unsigned char **pp, unsigned int len)
+static EVP_PKEY *
+pkinit_decode_dh_params(unsigned char **pp, unsigned int len)
 {
 	int_dhx942_dh *params;
-	DH *dh = *a;
-
-	if (dh == NULL)
-		return NULL;
+	EVP_PKEY *dh;
 
 	params = (int_dhx942_dh *)ASN1_item_d2i(NULL,
 	    (const unsigned char **)pp, len, ASN1_ITEM_rptr(DHxparams));
-	if (params == NULL) {
-		DH_free(dh);
+	if (params == NULL)
 		return NULL;
-	}
 
-	DH_set0_pqg(dh, params->p, params->q, params->g);
-	params->p = params->q = params->g = NULL;
+	dh = dh_pkey_from_bn(params->p, params->q, params->g, NULL);
 	ASN1_item_free((ASN1_VALUE *)params, ASN1_ITEM_rptr(DHxparams));
 	return dh;
 }
-
-#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L || LIBRESSL_VERSION_NUMBER */
 
 static krb5_error_code
 pkinit_create_sequence_of_principal_identifiers(
@@ -2988,7 +3140,6 @@ pkinit_create_td_dh_parameters(krb5_context context,
     krb5_typed_data **typed_data = NULL;
     krb5_data *data = NULL, *encoded_algId = NULL;
     krb5_algorithm_identifier **algId = NULL;
-    const BIGNUM *p, *q, *g;
 
     /* Solaris Kerberos */
     if (opts->dh_min_bits > 4096) {
@@ -2997,19 +3148,19 @@ pkinit_create_td_dh_parameters(krb5_context context,
     }
 
     if (opts->dh_min_bits <= 1024) {
-	DH_get0_pqg(plg_cryptoctx->dh_1024, &p, &q, &g);
-	retval = pkinit_encode_dh_params(p, g, q, &buf1, &buf1_len);
+	retval = pkinit_encode_dh_params(plg_cryptoctx->dh_1024,
+	    &buf1, &buf1_len);
 	if (retval)
 	    goto cleanup;
     }
     if (opts->dh_min_bits <= 2048) {
-	DH_get0_pqg(plg_cryptoctx->dh_2048, &p, &q, &g);
-	retval = pkinit_encode_dh_params(p, g, q, &buf2, &buf2_len);
+	retval = pkinit_encode_dh_params(plg_cryptoctx->dh_2048,
+	    &buf2, &buf2_len);
 	if (retval)
 	    goto cleanup;
     }
-    DH_get0_pqg(plg_cryptoctx->dh_4096, &p, &q, &g);
-    retval = pkinit_encode_dh_params(p, g, q, &buf3, &buf3_len);
+    retval = pkinit_encode_dh_params(plg_cryptoctx->dh_4096,
+	&buf3, &buf3_len);
     if (retval)
 	goto cleanup;
 
@@ -3203,16 +3354,19 @@ cleanup:
 }
 
 static int
-pkinit_check_dh_params(const BIGNUM *p1, const BIGNUM *p2, const BIGNUM *g1,
-    const BIGNUM *q1)
+pkinit_check_dh_params(const EVP_PKEY *dh1, const BIGNUM *p2,
+    const BIGNUM *g1, const BIGNUM *q1)
 {
-    BIGNUM *g2 = NULL, *q2 = NULL;
+    BIGNUM *p1, *g2 = NULL, *q2 = NULL;
     /* Solaris Kerberos */
     int retval = EINVAL;
 
+    if (dh_get_bn(dh1, &p1, NULL, NULL, NULL) != 1)
+	return retval;
+
     if (!BN_cmp(p1, p2)) {
 	g2 = BN_new();
-	BN_set_word(g2, DH_GENERATOR_2);
+	BN_set_word(g2, 2);
 	if (!BN_cmp(g1, g2)) {
 	    q2 = BN_new();
 	    BN_rshift1(q2, p1);
@@ -3228,6 +3382,7 @@ pkinit_check_dh_params(const BIGNUM *p1, const BIGNUM *p2, const BIGNUM *g1,
     } else
 	pkiDebug("p is not well-known group 2 dhparameter\n");
 
+    BN_free(p1);
     return retval;
 }
 
@@ -3246,9 +3401,9 @@ pkinit_process_td_dh_params(krb5_context context,
     pkiDebug("dh parameters\n");
 
     while (algId[i] != NULL) {
-	DH *dh = NULL;
+	EVP_PKEY *dh = NULL;
 	unsigned char *tmp = NULL;
-	const BIGNUM *p, *g, *q, *p2;
+	BIGNUM *p = NULL, *g = NULL, *q = NULL;
 	int dh_prime_bits = 0;
 
 	if (algId[i]->algorithm.length != dh_oid.length ||
@@ -3256,30 +3411,31 @@ pkinit_process_td_dh_params(krb5_context context,
 	    goto cleanup;
 
 	tmp = algId[i]->parameters.data;
-	dh = DH_new();
-	dh = pkinit_decode_dh_params(&dh, &tmp, algId[i]->parameters.length);
-	dh_prime_bits = DH_bits(dh);
+	dh = pkinit_decode_dh_params(&tmp, algId[i]->parameters.length);
+	if (dh == NULL)
+	    goto cleanup;
+	dh_prime_bits = EVP_PKEY_bits(dh);
 	pkiDebug("client sent %d DH bits server prefers %d DH bits\n",
 		 *new_dh_size, dh_prime_bits);
-	DH_get0_pqg(dh, &p, &q, &g);
+	if (dh_get_bn(dh, &p, &q, &g, NULL) != 1) {
+	    EVP_PKEY_free(dh);
+	    goto cleanup;
+	}
 	switch(dh_prime_bits) {
 	    case 1024:
-		DH_get0_pqg(cryptoctx->dh_1024, &p2, NULL, NULL);
-		if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+		if (pkinit_check_dh_params(cryptoctx->dh_1024, p, g, q) == 0) {
 		    *new_dh_size = 1024;
 		    ok = 1;
 		}
 		break;
 	    case 2048:
-		DH_get0_pqg(cryptoctx->dh_2048, &p2, NULL, NULL);
-		if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+		if (pkinit_check_dh_params(cryptoctx->dh_2048, p, g, q) == 0) {
 		    *new_dh_size = 2048;
 		    ok = 1;
 		}
 		break;
 	    case 4096:
-		DH_get0_pqg(cryptoctx->dh_4096, &p2, NULL, NULL);
-		if (pkinit_check_dh_params(p2, p, g, q) == 0) {
+		if (pkinit_check_dh_params(cryptoctx->dh_4096, p, g, q) == 0) {
 		    *new_dh_size = 4096;
 		    ok = 1;
 		}
@@ -3287,9 +3443,11 @@ pkinit_process_td_dh_params(krb5_context context,
 	    default:
 		break;
 	}
+	BN_free(p);
+	BN_free(q);
+	BN_free(g);
 	if (!ok) {
-	    DH_check(dh, &retval);
-	    if (retval != 0) {
+	    if (dh_check_params(dh) != 1) {
 		pkiDebug("DH parameters provided by server are unacceptable\n");
 		retval = KRB5KDC_ERR_DH_KEY_PARAMETERS_NOT_ACCEPTED;
 	    }
@@ -3299,12 +3457,10 @@ pkinit_process_td_dh_params(krb5_context context,
 	    }
 	}
 	if (!use_sent_dh)
-	    DH_free(dh);
+	    EVP_PKEY_free(dh);
 	if (ok) {
-	    if (req_cryptoctx->dh != NULL) {
-		DH_free(req_cryptoctx->dh);
-		req_cryptoctx->dh = NULL;
-	    }
+	    EVP_PKEY_free(req_cryptoctx->dh);
+	    req_cryptoctx->dh = NULL;
 	    if (use_sent_dh)
 		req_cryptoctx->dh = dh;
 	    break;
@@ -4565,7 +4721,6 @@ pkinit_find_private_key(pkinit_identity_crypto_context id_cryptoctx,
     CK_ATTRIBUTE attrs[4];
     CK_ULONG count;
     CK_KEY_TYPE keytype;
-    OSSL3_CONST RSA *rsa;
     unsigned int nattrs = 0;
     int r;
 #ifdef PKINIT_USE_KEY_USAGE
@@ -4626,7 +4781,7 @@ pkinit_find_private_key(pkinit_identity_crypto_context id_cryptoctx,
 
 	EVP_PKEY *priv;
 	X509 *cert;
-	const BIGNUM *rsan;
+	BIGNUM *rsan = NULL;
 	unsigned int n_len;
 	unsigned char *n_bytes;
 
@@ -4658,25 +4813,38 @@ pkinit_find_private_key(pkinit_identity_crypto_context id_cryptoctx,
 	attrs[nattrs].ulValueLen = sizeof keytype;
 	nattrs++;
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	rsa = priv->pkey.rsa;
-	rsan = rsa->n;
-	n_len = BN_num_bytes(rsan);
+#ifndef LIBRESSL_VERSION_NUMBER
+	(void) EVP_PKEY_get_bn_param(priv, OSSL_PKEY_PARAM_RSA_N, &rsan);
 #else
-	rsa = EVP_PKEY_get0_RSA(priv);
-	RSA_get0_key(rsa, &rsan, NULL, NULL);
-	n_len = RSA_size(rsa);
+	{
+		const RSA *rsa;
+		const BIGNUM *n;
+
+		if ((rsa = EVP_PKEY_get0_RSA(priv)) != NULL) {
+			RSA_get0_key(rsa, &n, NULL, NULL);
+			rsan = BN_dup(n);
+		}
+	}
 #endif
+	EVP_PKEY_free(priv);
+	if (rsan == NULL) {
+		pkiDebug("Failed to extract modulus from pub key\n");
+		return KRB5KDC_ERR_PREAUTH_FAILED;
+	}
+	n_len = BN_num_bytes(rsan);
 	n_bytes = (unsigned char *) malloc((size_t) n_len);
 	if (n_bytes == NULL) {
+		BN_free(rsan);
 		return (ENOMEM);
 	}
 
 	if (BN_bn2bin(rsan, n_bytes) == 0) {
+		BN_free(rsan);
 		free (n_bytes);
 		pkiDebug("zero-byte key modulus\n");
 		return KRB5KDC_ERR_PREAUTH_FAILED;
 	}
+	BN_free(rsan);
 
 	attrs[nattrs].type = CKA_MODULUS;
 	attrs[nattrs].ulValueLen = n_len;
@@ -4715,7 +4883,7 @@ pkinit_decode_data_fs(krb5_context context,
 {
     if (decode_data(decoded_data, decoded_data_len, data, data_len,
 		id_cryptoctx->my_key, sk_X509_value(id_cryptoctx->my_certs,
-		id_cryptoctx->cert_index)) <= 0) {
+		id_cryptoctx->cert_index)) != 0) {
 	pkiDebug("failed to decode data\n");
 	return KRB5KDC_ERR_PREAUTH_FAILED;
     }
@@ -4962,9 +5130,10 @@ decode_data(unsigned char **out_data, unsigned int *out_data_len,
 	    EVP_PKEY *pkey, X509 *cert)
 {
     /* Solaris Kerberos */
-    int len;
+    size_t len;
     unsigned char *buf = NULL;
     int buf_len = 0;
+    EVP_PKEY_CTX *ctx;
 
     /* Solaris Kerberos */
     if (out_data == NULL || out_data_len == NULL)
@@ -4981,13 +5150,21 @@ decode_data(unsigned char **out_data, unsigned int *out_data_len,
     if (buf == NULL)
 	return ENOMEM;
 
-    len = EVP_PKEY_decrypt_old(buf, data, (int)data_len, pkey);
-    if (len <= 0) {
+    if ((ctx = EVP_PKEY_CTX_new(pkey, NULL)) == NULL) {
+	free(buf);
+	return ENOMEM;
+    }
+    len = buf_len;
+    if (EVP_PKEY_decrypt_init(ctx) <= 0 ||
+	EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) <= 0 ||
+	EVP_PKEY_decrypt(ctx, buf, &len, data, data_len) <= 0 || len == 0) {
 	pkiDebug("unable to decrypt received data (len=%d)\n", data_len);
+	EVP_PKEY_CTX_free(ctx);
 	/* Solaris Kerberos */
 	free(buf);
 	return KRB5KRB_ERR_GENERIC;
     }
+    EVP_PKEY_CTX_free(ctx);
     *out_data = buf;
     *out_data_len = len;
 
@@ -5772,7 +5949,7 @@ out:
  * If buf is NULL, returns the length req'd to hold name
  */
 static char *
-X509_NAME_oneline_ex(OSSL11_CONST X509_NAME * a,
+X509_NAME_oneline_ex(const X509_NAME * a,
 		     char *buf,
 		     unsigned int *size,
 		     unsigned long flag)
@@ -6688,6 +6865,26 @@ cleanup:
     return retval;
 }
 
+#ifdef LIBRESSL_VERSION_NUMBER
+static int
+pkinit_cipher_asn1_to_param(EVP_CIPHER_CTX *ctx, ASN1_TYPE *type)
+{
+    unsigned char iv[EVP_MAX_IV_LENGTH];
+    int len;
+
+    len = EVP_CIPHER_CTX_iv_length(ctx);
+    if (len <= 0 || type == NULL)
+	return 0;
+    if ((size_t)len > sizeof (iv) ||
+	ASN1_TYPE_get_octetstring(type, iv, len) != len)
+	return -1;
+    if (EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, 0) != 1)
+	return -1;
+    return len;
+}
+#define	EVP_CIPHER_asn1_to_param	pkinit_cipher_asn1_to_param
+#endif
+
 static BIO *
 pkcs7_dataDecode(krb5_context context,
 		 pkinit_identity_crypto_context id_cryptoctx,
@@ -6717,7 +6914,7 @@ pkcs7_dataDecode(krb5_context context,
     data_body=p7->d.enveloped->enc_data->enc_data;
     evp_cipher=EVP_get_cipherbyobj(enc_alg->algorithm);
     if (evp_cipher == NULL) {
-	PKCS7err(PKCS7_F_PKCS7_DATADECODE,PKCS7_R_UNSUPPORTED_CIPHER_TYPE);
+	ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNSUPPORTED_CIPHER_TYPE);
 	goto cleanup;
     }
 /* Solaris Kerberos: Not used */
@@ -6726,7 +6923,7 @@ pkcs7_dataDecode(krb5_context context,
 #endif
 
     if ((etmp=BIO_new(BIO_f_cipher())) == NULL) {
-	PKCS7err(PKCS7_F_PKCS7_DATADECODE,ERR_R_BIO_LIB);
+	ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
 	goto cleanup;
     }
 
@@ -6752,8 +6949,7 @@ pkcs7_dataDecode(krb5_context context,
 	    ri=NULL;
 	}
 	if (ri == NULL) {
-	    PKCS7err(PKCS7_F_PKCS7_DATADECODE,
-		     PKCS7_R_NO_RECIPIENT_MATCHES_CERTIFICATE);
+	    ERR_raise(ERR_LIB_PKCS7, PKCS7_R_NO_RECIPIENT_MATCHES_CERTIFICATE);
 	    goto cleanup;
 	}
     }
@@ -6768,7 +6964,7 @@ pkcs7_dataDecode(krb5_context context,
 		ASN1_STRING_length(ri->enc_key),
 		&tmp, &tmp_len);
 	    if (jj) {
-		PKCS7err(PKCS7_F_PKCS7_DATADECODE, ERR_R_EVP_LIB);
+		ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
 		goto cleanup;
 	    }
 
@@ -6782,7 +6978,7 @@ pkcs7_dataDecode(krb5_context context,
 	}
 
 	if (ri == NULL) {
-	    PKCS7err(PKCS7_F_PKCS7_DATADECODE,PKCS7_R_NO_RECIPIENT_MATCHES_CERTIFICATE);
+	    ERR_raise(ERR_LIB_PKCS7, PKCS7_R_NO_RECIPIENT_MATCHES_CERTIFICATE);
 	    goto cleanup;
 	}
     }
@@ -6793,7 +6989,7 @@ pkcs7_dataDecode(krb5_context context,
 	    &tmp, &tmp_len);
 	/* Solaris Kerberos: tmp_len is unsigned. Cannot be < 0 */
 	if (jj || tmp_len == 0) {
-	    PKCS7err(PKCS7_F_PKCS7_DATADECODE, ERR_R_EVP_LIB);
+	    ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
 	    goto cleanup;
 	}
 	jj = tmp_len;
@@ -6812,8 +7008,7 @@ pkcs7_dataDecode(krb5_context context,
 	 * determined by the size of the decrypted RSA key.
 	 */
 	if(!EVP_CIPHER_CTX_set_key_length(evp_ctx, (int)jj)) {
-	    PKCS7err(PKCS7_F_PKCS7_DATADECODE,
-		     PKCS7_R_DECRYPT_ERROR);
+	    ERR_raise(ERR_LIB_PKCS7, PKCS7_R_DECRYPT_ERROR);
 	    goto cleanup;
 	}
     }
@@ -6884,7 +7079,7 @@ der_decode_data(unsigned char *data, long data_len,
 
 #ifdef DEBUG_DH
 static void
-print_dh(DH * dh, char *msg)
+print_dh(EVP_PKEY * dh, char *msg)
 {
     BIO *bio_err = NULL;
 
@@ -6894,10 +7089,8 @@ print_dh(DH * dh, char *msg)
     if (msg)
 	BIO_puts(bio_err, (const char *)msg);
     if (dh)
-	DHparams_print(bio_err, dh);
+	EVP_PKEY_print_params(bio_err, dh, 0, NULL);
 
-    BN_print(bio_err, dh->q);
-    BIO_puts(bio_err, (const char *)"\n");
     BIO_free(bio_err);
 
 }
