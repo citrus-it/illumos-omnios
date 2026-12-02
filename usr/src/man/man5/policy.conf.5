@@ -16,7 +16,7 @@
 .\" Copyright (c) 2008, Sun Microsystems, Inc. All Rights Reserved.
 .\" Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
 .\"
-.Dd August 8, 2026
+.Dd December 30, 2026
 .Dt POLICY.CONF 5
 .Os
 .Sh NAME
@@ -50,6 +50,14 @@ and
 .Xr getexecuser 3SECDB .
 The value is zero or more comma-separated profiles defined in
 .Xr prof_attr 5 .
+.It Sy AUTHPROFS_GRANTED
+Specify the default set of authenticated profiles granted to all users.
+This entry is interpreted by
+.Xr chkauthattr 3SECDB
+and
+.Xr getexecuser 3SECDB .
+The value is zero or more comma-separated profiles defined in
+.Xr prof_attr 5 .
 .It Sy CONSOLE_USER
 Specify an additional default set of profiles granted to the owner of
 .Pa /dev/console .
@@ -59,6 +67,26 @@ and
 .Xr getexecuser 3SECDB .
 The value is zero or more comma-separated profiles defined in
 .Xr prof_attr 5 .
+.Pp
+The defaults specified by
+.Sy AUTHS_GRANTED ,
+.Sy PROFS_GRANTED ,
+.Sy AUTHPROFS_GRANTED
+and
+.Sy CONSOLE_USER
+are not applied to a user who is assigned the
+.Sy Stop
+profile in
+.Xr user_attr 5 ,
+through either the
+.Sy profiles
+or the
+.Sy auth_profiles
+keyword.
+Profiles which follow
+.Sy Stop
+in the same list are not evaluated.
+The user's other list is not affected.
 .It Sy PRIV_DEFAULT No and Sy PRIV_LIMIT
 Settings for these keys determine the default privileges that users have.
 .Po

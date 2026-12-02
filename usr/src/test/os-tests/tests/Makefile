@@ -73,6 +73,7 @@ PROGS = \
 	eventfd \
 	fifo-tvnsec \
 	odirectory \
+	tiocgraft \
 	ucontext \
 	getcontext_extd \
 	writev
@@ -99,6 +100,11 @@ close_range.64 :=	CSTD = $(CSTD_GNU17)
 
 fifo-tvnsec.32 :=	CSTD = $(CSTD_GNU99)
 fifo-tvnsec.64 :=	CSTD = $(CSTD_GNU99)
+
+tiocgraft.32 :=		LDLIBS += -lproc
+tiocgraft.32 :=		CSTD = $(CSTD_GNU17)
+tiocgraft.64 :=		LDLIBS64 += -lproc
+tiocgraft.64 :=		CSTD = $(CSTD_GNU17)
 
 ucontext.32 :=		SMOFF += unreachable
 ucontext.64 :=		SMOFF += unreachable

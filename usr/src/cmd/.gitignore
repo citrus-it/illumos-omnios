@@ -1395,6 +1395,7 @@ perl/contrib/Sun/Solaris/Project/amd64/Project.c
 perl/contrib/Sun/Solaris/Task/amd64/Task.c
 perl/contrib/Sun/Solaris/Utils/amd64/Utils.c
 
+pfauth/pfauth
 pfexec/pfexec
 pfexecd/pfexecd
 

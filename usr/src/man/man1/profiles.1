@@ -16,7 +16,7 @@
 .\" Copyright (c) 2000, Sun Microsystems, Inc.  All Rights Reserved
 .\" Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
 .\"
-.Dd August 8, 2026
+.Dd December 30, 2026
 .Dt PROFILES 1
 .Os
 .Sh NAME
@@ -24,7 +24,9 @@
 .Nd print execution profiles for a user
 .Sh SYNOPSIS
 .Nm
-.Op Fl l
+.Op Fl hlv
+.Op Fl x | X
+.Op Fl c Ar command
 .Op Ar user Ns ...
 .Sh DESCRIPTION
 The
@@ -69,9 +71,21 @@ provide the commands list.
 .Sh OPTIONS
 The following options are supported:
 .Bl -tag -width Ds
+.It Fl c Ar command
+Limit the search to execution profiles which match the provided command.
+.It Fl h
+Display brief syntax help.
 .It Fl l
 Lists the commands in each profile followed by the special process attributes
 such as user and group IDs.
+.It Fl v
+Display more verbose output.
+Profiles which require authentication are annotated with
+.Qq Authentication required .
+.It Fl x
+Restrict the displayed profiles to those which require authentication.
+.It Fl X
+Restrict the displayed profiles to those which do not require authentication.
 .El
 .Sh FILES
 .Bl -item
@@ -134,6 +148,29 @@ tester02:
           /usr/lib/fs/smbfs/umount   privs=sys_mount
       All
           *
+.Ed
+.Pp
+.Sy Example 3 No Requesting output for a specific command
+.Bd -literal -offset 4n
+% profiles -c /sbin/beadm -l tester02
+tester02:
+      Software Installation
+          /sbin/beadm                uid=0
+                                     gid=bin
+      All
+          *
+.Ed
+.Pp
+.Sy Example 4 No Showing which profiles require authentication
+.Bd -literal -offset 4n
+% profiles -v tester03
+tester03:
+          Service Management (Authentication required)
+          SMF Authentication Helper (Authentication required)
+          Software Installation
+          ZFS File System Management
+          Basic Solaris User
+          All
 .Ed
 .Sh SEE ALSO
 .Xr auths 1 ,
