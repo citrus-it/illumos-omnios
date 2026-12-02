@@ -2236,12 +2236,6 @@ get_hwenv(void)
 	return (platform_type);
 }
 
-int
-is_controldom(void)
-{
-	return (0);
-}
-
 
 /*
  * Gather the extended topology information. This should be the same for both

@@ -756,9 +756,6 @@ bcons_init(struct xboot_info *xbi)
 		serial_init();
 		break;
 
-	case CONS_HYPERVISOR:
-		break;
-
 #if !defined(_BOOT)
 	case CONS_USBSER:
 		/*

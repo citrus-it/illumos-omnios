@@ -286,9 +286,6 @@ typedef struct xendev_ring {
 int	xvdi_alloc_ring(dev_info_t *, size_t, size_t, grant_ref_t *,
 	xendev_ring_t **);
 void	xvdi_free_ring(xendev_ring_t *);
-int	xvdi_map_ring(dev_info_t *, size_t, size_t, grant_ref_t,
-	xendev_ring_t **);
-void	xvdi_unmap_ring(xendev_ring_t *);
 uint_t	xvdi_ring_avail_slots(xendev_ring_t *);
 int	xvdi_ring_has_unconsumed_requests(xendev_ring_t *);
 int	xvdi_ring_has_incomp_request(xendev_ring_t *);
