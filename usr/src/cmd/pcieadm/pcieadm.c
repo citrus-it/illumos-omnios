@@ -734,7 +734,7 @@ main(int argc, char *argv[])
 	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_NET_ACCESS));
 	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_FILE_WRITE));
 	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_PROC_EXEC));
-	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_PROC_EXEC));
+	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_SYS_FS_IMPORT));
 
 	priv_intersect(pcieadm.pia_priv_init, pcieadm.pia_priv_min);
 	priv_copyset(pcieadm.pia_priv_min, pcieadm.pia_priv_eff);

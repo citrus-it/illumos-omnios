@@ -292,6 +292,7 @@ drop_privileges ()
 	(void) priv_delset(pPrivSet, PRIV_FILE_LINK_ANY);
 	(void) priv_delset(pPrivSet, PRIV_PROC_INFO);
 	(void) priv_delset(pPrivSet, PRIV_PROC_SESSION);
+	(void) priv_delset(pPrivSet, PRIV_SYS_FS_IMPORT);
 
 	/* to open logindevperm'd devices */
 	(void) priv_addset(pPrivSet, PRIV_FILE_DAC_READ);

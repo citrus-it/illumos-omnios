@@ -351,6 +351,7 @@ main(void)
 	    priv_delset(pset, PRIV_PROC_SESSION) == -1 ||
 	    priv_delset(pset, PRIV_FILE_LINK_ANY) == -1 ||
 	    priv_delset(pset, PRIV_PROC_SECFLAGS) == -1 ||
+	    priv_delset(pset, PRIV_SYS_FS_IMPORT) == -1 ||
 	    priv_delset(pset, PRIV_NET_ACCESS) == -1) {
 		err(EXIT_FAILURE, "failed to construct privilege set");
 	}

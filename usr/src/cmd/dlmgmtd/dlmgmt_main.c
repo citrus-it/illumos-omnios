@@ -440,6 +440,7 @@ dlmgmt_drop_privileges(void)
 	(void) priv_delset(pset, PRIV_PROC_INFO);
 	(void) priv_delset(pset, PRIV_PROC_SESSION);
 	(void) priv_delset(pset, PRIV_FILE_LINK_ANY);
+	(void) priv_delset(pset, PRIV_SYS_FS_IMPORT);
 	if (zoneid == GLOBAL_ZONEID) {
 		ptype = PRIV_EFFECTIVE;
 		if (priv_addset(pset, PRIV_SYS_CONFIG) == -1 ||

@@ -23,6 +23,10 @@
  * Copyright (c) 2000, 2010, Oracle and/or its affiliates. All rights reserved.
  */
 
+/*
+ * Copyright 2026 Oxide Computer Company
+ */
+
 #include <sys/acctctl.h>
 #include <assert.h>
 #include <stdio.h>
@@ -86,6 +90,7 @@ setup_privs()
 	(void) priv_delset(privset, PRIV_PROC_FORK);
 	(void) priv_delset(privset, PRIV_PROC_INFO);
 	(void) priv_delset(privset, PRIV_PROC_SESSION);
+	(void) priv_delset(privset, PRIV_SYS_FS_IMPORT);
 	priv_inverse(privset);
 	if (setppriv(PRIV_OFF, PRIV_PERMITTED, privset) == -1)
 		die(gettext("cannot setup privileges"));

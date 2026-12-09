@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -888,6 +888,7 @@ pcidb_drop_privs(void)
 	VERIFY0(priv_delset(targprivs, PRIV_NET_ACCESS));
 	VERIFY0(priv_delset(targprivs, PRIV_FILE_WRITE));
 	VERIFY0(priv_delset(targprivs, PRIV_PROC_EXEC));
+	VERIFY0(priv_delset(targprivs, PRIV_SYS_FS_IMPORT));
 	VERIFY0(priv_addset(targprivs, PRIV_FILE_DAC_READ));
 
 	priv_intersect(curprivs, targprivs);

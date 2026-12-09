@@ -191,6 +191,7 @@ audit_logout(adt_session_data_t *ah)
 	(void) priv_delset(priv, PRIV_PROC_INFO);
 	(void) priv_delset(priv, PRIV_PROC_SESSION);
 	(void) priv_delset(priv, PRIV_FILE_LINK_ANY);
+	(void) priv_delset(priv, PRIV_SYS_FS_IMPORT);
 	if ((priv_addset(priv, PRIV_PROC_AUDIT) != 0) ||
 	    (setppriv(PRIV_SET, PRIV_PERMITTED, priv) != 0)) {
 		syslog(LOG_AUTH | LOG_ALERT,

@@ -2378,6 +2378,7 @@ priv_drop(boolean_t write)
 	VERIFY0(priv_delset(min, PRIV_PROC_FORK));
 	VERIFY0(priv_delset(min, PRIV_NET_ACCESS));
 	VERIFY0(priv_delset(min, PRIV_PROC_EXEC));
+	VERIFY0(priv_delset(min, PRIV_SYS_FS_IMPORT));
 	VERIFY0(priv_addset(min, PRIV_FILE_DAC_READ));
 	VERIFY0(priv_addset(min, PRIV_FILE_DAC_SEARCH));
 	if (!write) {

@@ -79,6 +79,7 @@ drop_privileges(int keep_auxgroups)
 	(void) priv_delset(pPrivSet, PRIV_FILE_LINK_ANY);
 	(void) priv_delset(pPrivSet, PRIV_PROC_INFO);
 	(void) priv_delset(pPrivSet, PRIV_PROC_SESSION);
+	(void) priv_delset(pPrivSet, PRIV_SYS_FS_IMPORT);
 
 	/* for sysevent need to be root and have this privilege */
 	(void) priv_addset(pPrivSet, PRIV_SYS_CONFIG);

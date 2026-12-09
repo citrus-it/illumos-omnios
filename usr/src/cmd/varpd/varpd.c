@@ -283,6 +283,7 @@ varpd_daemonize(int dirfd)
 	    priv_delset(pset, PRIV_PROC_FORK) == -1 ||
 	    priv_delset(pset, PRIV_PROC_SESSION) == -1 ||
 	    priv_delset(pset, PRIV_FILE_LINK_ANY) == -1 ||
+	    priv_delset(pset, PRIV_SYS_FS_IMPORT) == -1 ||
 	    priv_addset(pset, PRIV_SYS_DL_CONFIG) == -1 ||
 	    priv_addset(pset, PRIV_NET_PRIVADDR) == -1) {
 		abort();

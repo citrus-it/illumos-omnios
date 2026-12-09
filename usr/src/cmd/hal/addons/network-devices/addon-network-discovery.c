@@ -294,6 +294,7 @@ drop_privileges()
 	(void) priv_delset(pPrivSet, PRIV_PROC_FORK);
 	(void) priv_delset(pPrivSet, PRIV_PROC_INFO);
 	(void) priv_delset(pPrivSet, PRIV_PROC_SESSION);
+	(void) priv_delset(pPrivSet, PRIV_SYS_FS_IMPORT);
 
 	/* Set the permitted privilege set. */
 	if (setppriv(PRIV_SET, PRIV_PERMITTED, pPrivSet) != 0) {

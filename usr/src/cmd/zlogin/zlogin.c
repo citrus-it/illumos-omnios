@@ -223,6 +223,7 @@ prefork_dropprivs()
 	(void) priv_delset(dropprivs, PRIV_PROC_FORK);
 	(void) priv_delset(dropprivs, PRIV_PROC_EXEC);
 	(void) priv_delset(dropprivs, PRIV_FILE_LINK_ANY);
+	(void) priv_delset(dropprivs, PRIV_SYS_FS_IMPORT);
 
 	/*
 	 * We need to keep the basic privilege PROC_SESSION and all unknown

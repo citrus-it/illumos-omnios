@@ -11,6 +11,7 @@
 
 /*
  * Copyright 2021 OmniOS Community Edition (OmniOSce) Association.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -133,6 +134,7 @@ illumos_priv_init(void)
 	VERIFY0(priv_delset(bhyve_priv_min, PRIV_PROC_INFO));
 	VERIFY0(priv_delset(bhyve_priv_min, PRIV_PROC_SECFLAGS));
 	VERIFY0(priv_delset(bhyve_priv_min, PRIV_PROC_SESSION));
+	VERIFY0(priv_delset(bhyve_priv_min, PRIV_SYS_FS_IMPORT));
 
 	priv_intersect(bhyve_priv_init, bhyve_priv_min);
 	priv_copyset(bhyve_priv_min, bhyve_priv_max);

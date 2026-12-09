@@ -70,6 +70,7 @@ drop_privileges()
 	(void) priv_delset(pPrivSet, PRIV_PROC_SESSION);
 	(void) priv_delset(pPrivSet, PRIV_PROC_EXEC);
 	(void) priv_delset(pPrivSet, PRIV_PROC_FORK);
+	(void) priv_delset(pPrivSet, PRIV_SYS_FS_IMPORT);
 
 	(void) priv_addset(pPrivSet, PRIV_SYS_DEVICES);
 	(void) priv_addset(pPrivSet, PRIV_FILE_DAC_READ);
