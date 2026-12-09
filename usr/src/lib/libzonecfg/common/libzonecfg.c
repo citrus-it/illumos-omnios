@@ -26,6 +26,7 @@
  * Copyright 2015 Nexenta Systems, Inc. All rights reserved.
  * Copyright 2021 OmniOS Community Edition (OmniOSce) Association.
  * Copyright 2026 EFit Partners
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <libsysevent.h>
@@ -5336,23 +5337,54 @@ priv_lists_create(zone_dochandle_t handle, char *brand, priv_lists_t **plpp,
 	return (Z_OK);
 }
 
+void
+append_priv_token(char *priv, char *str, size_t strlen)
+{
+	if (*str != '\0')
+		(void) strlcat(str, TOKEN_PRIV_STR, strlen);
+	(void) strlcat(str, priv, strlen);
+}
+
+/*
+ * The default privilege set for a brand is the basic set as modified by the
+ * brand's default privilege list.
+ */
+static size_t
+default_privstr_len(const priv_lists_t *plp)
+{
+	const priv_node_t *pnp;
+	size_t len = sizeof (BASIC_TOKEN);
+
+	for (pnp = plp->pl_default; pnp != NULL; pnp = pnp->pn_next)
+		len += strlen(pnp->pn_priv) + 1;
+
+	return (len);
+}
+
+static void
+default_privstr(const priv_lists_t *plp, char *str, size_t len)
+{
+	const priv_node_t *pnp;
+
+	*str = '\0';
+	append_priv_token(BASIC_TOKEN, str, len);
+	for (pnp = plp->pl_default; pnp != NULL; pnp = pnp->pn_next)
+		append_priv_token(pnp->pn_priv, str, len);
+}
+
 static int
 get_default_privset(priv_set_t *privs, priv_lists_t *plp)
 {
-	priv_node_t *pnp;
-	priv_set_t *basic;
+	size_t len = default_privstr_len(plp);
+	char *str = alloca(len);
+	priv_set_t *set;
 
-	basic = priv_str_to_set(BASIC_TOKEN, TOKEN_PRIV_STR, NULL);
-	if (basic == NULL)
-		return (errno == ENOMEM ? Z_NOMEM : Z_INVAL);
+	default_privstr(plp, str, len);
+	if ((set = priv_str_to_set(str, TOKEN_PRIV_STR, NULL)) == NULL)
+		return ((errno == ENOMEM) ? Z_NOMEM : Z_INVAL);
 
-	priv_union(basic, privs);
-	priv_freeset(basic);
-
-	for (pnp = plp->pl_default; pnp != NULL; pnp = pnp->pn_next) {
-		if (priv_addset(privs, pnp->pn_priv) != 0)
-			return (Z_INVAL);
-	}
+	priv_copyset(set, privs);
+	priv_freeset(set);
 
 	return (Z_OK);
 }
@@ -5401,14 +5433,6 @@ zonecfg_default_privset(priv_set_t *privs, const char *curr_iptype)
 	return (ret);
 }
 
-void
-append_priv_token(char *priv, char *str, size_t strlen)
-{
-	if (*str != '\0')
-		(void) strlcat(str, TOKEN_PRIV_STR, strlen);
-	(void) strlcat(str, priv, strlen);
-}
-
 /*
  * Verify that the supplied string is a valid privilege limit set for a
  * non-global zone.  This string must not only be acceptable to
@@ -5455,16 +5479,10 @@ verify_privset(char *privbuf, priv_set_t *privs, char **privname,
 		 * built containing the privileges from the default, safe
 		 * set along with those of the "limitpriv" property.
 		 */
-		len = strlen(privbuf) + sizeof (BASIC_TOKEN) + 2;
-
-		for (pnp = plp->pl_default; pnp != NULL; pnp = pnp->pn_next)
-			len += strlen(pnp->pn_priv) + 1;
+		len = default_privstr_len(plp) + strlen(privbuf) + 1;
 		tmp = alloca(len);
-		*tmp = '\0';
 
-		append_priv_token(BASIC_TOKEN, tmp, len);
-		for (pnp = plp->pl_default; pnp != NULL; pnp = pnp->pn_next)
-			append_priv_token(pnp->pn_priv, tmp, len);
+		default_privstr(plp, tmp, len);
 		(void) strlcat(tmp, TOKEN_PRIV_STR, len);
 		(void) strlcat(tmp, privbuf, len);
 	} else {
