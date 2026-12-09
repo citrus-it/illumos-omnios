@@ -25,6 +25,7 @@
 
 /*
  * Copyright (c) 2018, Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <stdio.h>
@@ -4693,7 +4694,7 @@ main(int argc, char **argv)
 	char interface[LIFNAMSIZ];
 	char file_wifi[MAX_CONFIG_FILE_LENGTH];
 	char file_wifiwepkey[MAX_CONFIG_FILE_LENGTH];
-	priv_set_t *ppriv;
+	priv_set_t *ppriv, *cur;
 	wifi_auth_t autht;
 
 	PRTDBG(("main(%d, 0x%x)\n", argc, argv));
@@ -4723,6 +4724,11 @@ main(int argc, char **argv)
 		ret = WIFI_FATAL_ERR;
 		goto exit0;
 	}
+	if ((cur = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cur) == 0) {
+		priv_intersect(cur, ppriv);
+	}
+	priv_freeset(cur);
 	(void) priv_addset(ppriv, PRIV_NET_RAWACCESS);
 	(void) priv_addset(ppriv, PRIV_SYS_NET_CONFIG);
 	if (setppriv(PRIV_SET, PRIV_PERMITTED, ppriv) == -1) {

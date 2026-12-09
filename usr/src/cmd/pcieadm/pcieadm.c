@@ -736,8 +736,8 @@ main(int argc, char *argv[])
 	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_PROC_EXEC));
 	VERIFY0(priv_delset(pcieadm.pia_priv_min, PRIV_PROC_EXEC));
 
+	priv_intersect(pcieadm.pia_priv_init, pcieadm.pia_priv_min);
 	priv_copyset(pcieadm.pia_priv_min, pcieadm.pia_priv_eff);
-	priv_intersect(pcieadm.pia_priv_init, pcieadm.pia_priv_eff);
 
 	if (setppriv(PRIV_SET, PRIV_EFFECTIVE, pcieadm.pia_priv_min) != 0) {
 		err(EXIT_FAILURE, "failed to reduce privileges");

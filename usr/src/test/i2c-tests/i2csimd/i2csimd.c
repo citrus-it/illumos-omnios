@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -273,7 +273,7 @@ main(void)
 	struct rlimit rlim;
 	int pfds[2];
 	pid_t child;
-	priv_set_t *pset;
+	priv_set_t *pset, *cur;
 
 	/*
 	 * Get all of our file descriptors to a reasonable state before we do
@@ -337,7 +337,14 @@ main(void)
 		err(EXIT_FAILURE, "failed to allocate privilege set");
 	}
 
+	if ((cur = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, cur) != 0) {
+		err(EXIT_FAILURE, "failed to get permitted privileges");
+	}
+
 	priv_basicset(pset);
+	priv_intersect(cur, pset);
+	priv_freeset(cur);
 	if (priv_delset(pset, PRIV_PROC_EXEC) == -1 ||
 	    priv_delset(pset, PRIV_PROC_FORK) == -1 ||
 	    priv_delset(pset, PRIV_PROC_INFO) == -1 ||

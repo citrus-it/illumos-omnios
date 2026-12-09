@@ -25,6 +25,7 @@
  * Copyright 2015 Nexenta Systems, Inc. All rights reserved.
  * Copyright 2019 Joyent, Inc.
  * Copyright 2020 OmniOS Community Edition (OmniOSce) Association.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -205,10 +206,19 @@ zperror(const char *str)
 static int
 prefork_dropprivs()
 {
+	priv_set_t *cur;
+
 	if ((dropprivs = priv_allocset()) == NULL)
 		return (1);
+	if ((cur = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, cur) != 0) {
+		priv_freeset(cur);
+		return (1);
+	}
 
 	priv_basicset(dropprivs);
+	priv_intersect(cur, dropprivs);
+	priv_freeset(cur);
 	(void) priv_delset(dropprivs, PRIV_PROC_INFO);
 	(void) priv_delset(dropprivs, PRIV_PROC_FORK);
 	(void) priv_delset(dropprivs, PRIV_PROC_EXEC);

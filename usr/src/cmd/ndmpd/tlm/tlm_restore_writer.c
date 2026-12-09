@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2007, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2013 Nexenta Systems, Inc. All rights reserved.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -2023,7 +2024,7 @@ load_acl_info(int lib,
 static int
 ndmp_set_eprivs_least(void)
 {
-	priv_set_t *priv_set;
+	priv_set_t *priv_set, *cur;
 
 	if ((priv_set = priv_allocset()) == NULL) {
 		NDMP_LOG(LOG_ERR, "Out of memory.");
@@ -2031,6 +2032,11 @@ ndmp_set_eprivs_least(void)
 	}
 
 	priv_basicset(priv_set);
+	if ((cur = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cur) == 0) {
+		priv_intersect(cur, priv_set);
+	}
+	priv_freeset(cur);
 
 	(void) priv_addset(priv_set, PRIV_PROC_AUDIT);
 	(void) priv_addset(priv_set, PRIV_PROC_SETID);

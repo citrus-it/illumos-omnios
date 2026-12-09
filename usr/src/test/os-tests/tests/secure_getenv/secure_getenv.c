@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -95,7 +95,7 @@ getenv_fork_seteugid(const char *desc)
 static void
 getenv_fork_privs(const char *desc)
 {
-	priv_set_t *priv = priv_allocset();
+	priv_set_t *priv = priv_allocset(), *cur;
 
 	if (priv == NULL) {
 		err(EXIT_FAILURE, "TEST FAILED: %s: failed to allocate a "
@@ -109,6 +109,13 @@ getenv_fork_privs(const char *desc)
 	}
 
 	priv_basicset(priv);
+	if ((cur = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, cur) != 0) {
+		err(EXIT_FAILURE,
+		    "TEST FAILED: %s: failed to get the permitted set", desc);
+	}
+	priv_intersect(cur, priv);
+	priv_freeset(cur);
 	if (setppriv(PRIV_SET, PRIV_PERMITTED, priv) != 0) {
 		err(EXIT_FAILURE, "TEST FAILED: %s: failed to set permitted "
 		    "set to the basic set", desc);

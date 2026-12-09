@@ -174,6 +174,7 @@ main(void)
 	if (getppriv(PRIV_EFFECTIVE, cur) != 0) {
 		err(EXIT_FAILURE, "failed to obtain current privilege set");
 	}
+	priv_intersect(cur, basic);
 
 	for (size_t i = 0; i < ARRAY_SIZE(ioctl_tests); i++) {
 		VERIFY3S(ioctl_tests[i].it_cmd, !=, 0);

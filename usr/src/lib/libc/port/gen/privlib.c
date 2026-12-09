@@ -21,6 +21,7 @@
 
 /*
  * Copyright 2015 Gary Mills
+ * Copyright 2026 Oxide Computer Company
  * Copyright (c) 2003, 2010, Oracle and/or its affiliates. All rights reserved.
  */
 
@@ -495,9 +496,22 @@ __init_daemon_priv(int flags, uid_t uid, gid_t gid, ...)
 	if (nset == NULL)
 		return (-1);
 
-	/* Always add the basic set */
-	if (d->pd_basicset != NULL)
-		priv_union(d->pd_basicset, nset);
+	/*
+	 * Always add the basic set, less any basic privileges that this
+	 * process does not hold and so cannot keep.
+	 */
+	if (d->pd_basicset != NULL) {
+		priv_set_t *basic = priv_allocset();
+
+		if (basic == NULL || getppriv(permitted, basic) != 0) {
+			priv_freeset(basic);
+			priv_freeset(nset);
+			return (-1);
+		}
+		priv_intersect(d->pd_basicset, basic);
+		priv_union(basic, nset);
+		priv_freeset(basic);
+	}
 
 	/*
 	 * This is not a significant failure: it allows us to start programs

@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2007, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2014 Nexenta Systems, Inc.  All rights reserved.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -122,6 +123,7 @@ static void
 set_privileges(void)
 {
 	priv_set_t *pset = priv_allocset();
+	priv_set_t *cur = priv_allocset();
 
 	/*
 	 * Set effective sets privileges to 'least' required. If fails, send
@@ -129,6 +131,8 @@ set_privileges(void)
 	 */
 	if (pset != NULL) {
 		priv_basicset(pset);
+		if (cur != NULL && getppriv(PRIV_PERMITTED, cur) == 0)
+			priv_intersect(cur, pset);
 		(void) priv_addset(pset, PRIV_PROC_AUDIT);
 		(void) priv_addset(pset, PRIV_PROC_SETID);
 		(void) priv_addset(pset, PRIV_PROC_OWNER);
@@ -150,6 +154,7 @@ set_privileges(void)
 		    "Failed to set least required privileges to the service\n");
 	}
 	priv_freeset(pset);
+	priv_freeset(cur);
 }
 
 static void

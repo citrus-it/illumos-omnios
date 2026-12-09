@@ -404,13 +404,20 @@ usage(void)
 int
 dlmgmt_drop_privileges(void)
 {
-	priv_set_t	*pset;
+	priv_set_t	*pset, *cur;
 	priv_ptype_t	ptype;
 	zoneid_t	zoneid = getzoneid();
 	int		err = 0;
 
 	if ((pset = priv_allocset()) == NULL)
 		return (errno);
+	if ((cur = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, cur) != 0) {
+		err = errno;
+		priv_freeset(cur);
+		priv_freeset(pset);
+		return (err);
+	}
 
 	/*
 	 * The global zone needs PRIV_PROC_FORK so that it can fork() when it
@@ -421,8 +428,14 @@ dlmgmt_drop_privileges(void)
 	 * We remove non-basic privileges from the permitted (and thus
 	 * effective) set.  When executing in a non-global zone, dlmgmtd
 	 * only needs to read and write to files that it already owns.
+	 *
+	 * A zone's limit set need not include every basic privilege, and this
+	 * is also called by a child that has just entered a zone, so the basic
+	 * set is first reduced to the privileges that are held.
 	 */
 	priv_basicset(pset);
+	priv_intersect(cur, pset);
+	priv_freeset(cur);
 	(void) priv_delset(pset, PRIV_PROC_EXEC);
 	(void) priv_delset(pset, PRIV_PROC_INFO);
 	(void) priv_delset(pset, PRIV_PROC_SESSION);

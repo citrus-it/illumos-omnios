@@ -23,6 +23,10 @@
  * Use is subject to license terms.
  */
 
+/*
+ * Copyright 2026 Oxide Computer Company
+ */
+
 #include <assert.h>
 #include <priv.h>
 #include <pwd.h>
@@ -122,6 +126,7 @@ audit_logout(adt_session_data_t *ah)
 	int			status;		/* wait status */
 	pid_t			pid;
 	priv_set_t		*priv;		/* waiting process privs */
+	priv_set_t		*cur;
 
 	if ((logout = adt_alloc_event(ah, ADT_logout)) == NULL) {
 		syslog(LOG_AUTH | LOG_ALERT,
@@ -176,6 +181,11 @@ audit_logout(adt_session_data_t *ah)
 	 * Reduce privileges to just those needed.
 	 */
 	priv_basicset(priv);
+	if ((cur = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cur) == 0) {
+		priv_intersect(cur, priv);
+	}
+	priv_freeset(cur);
 	(void) priv_delset(priv, PRIV_PROC_EXEC);
 	(void) priv_delset(priv, PRIV_PROC_FORK);
 	(void) priv_delset(priv, PRIV_PROC_INFO);

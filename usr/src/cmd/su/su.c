@@ -23,6 +23,7 @@
  * Copyright 2012 Milan Jurik. All rights reserved.
  * Copyright 2014 Nexenta Systems, Inc.
  * Copyright 2023 OmniOS Community Edition (OmniOSce) Association.
+ * Copyright 2026 Oxide Computer Company
  */
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T */
 /*	  All Rights Reserved	*/
@@ -879,6 +880,7 @@ audit_logout(adt_session_data_t *ah, au_event_t event_id)
 	int			status;		/* wait status */
 	pid_t			pid;
 	priv_set_t		*priv;		/* waiting process privs */
+	priv_set_t		*cur;
 
 	if (event_id == ADT_su) {
 		event_id = ADT_su_logout;
@@ -936,6 +938,11 @@ audit_logout(adt_session_data_t *ah, au_event_t event_id)
 	 * Reduce privileges to just those needed.
 	 */
 	priv_basicset(priv);
+	if ((cur = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cur) == 0) {
+		priv_intersect(cur, priv);
+	}
+	priv_freeset(cur);
 	(void) priv_delset(priv, PRIV_PROC_EXEC);
 	(void) priv_delset(priv, PRIV_PROC_FORK);
 	(void) priv_delset(priv, PRIV_PROC_INFO);

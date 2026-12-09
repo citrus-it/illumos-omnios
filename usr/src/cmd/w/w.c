@@ -25,6 +25,7 @@
  * Use is subject to license terms.
  *
  * Copyright 2020 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T	*/
@@ -165,7 +166,7 @@ main(int argc, char *argv[])
 	int		days, hrs, mins;
 	int		entries;
 	double		loadavg[3];
-	priv_set_t	*pset;
+	priv_set_t	*pset, *cur;
 
 	if (__init_suid_priv(PU_CLEARLIMITSET, PRIV_PROC_OWNER, NULL) != 0) {
 		err(EXIT_FAILURE, "failed to enable privilege bracketing");
@@ -178,10 +179,16 @@ main(int argc, char *argv[])
 	 * plus PRIV_PROC_OWNER (i.e. the privilege being bracketed).
 	 */
 	pset = priv_allocset();
-	if (pset == NULL)
+	cur = priv_allocset();
+	if (pset == NULL || cur == NULL)
 		err(EXIT_FAILURE, "priv_allocset failed");
 
+	if (getppriv(PRIV_PERMITTED, cur) != 0)
+		err(EXIT_FAILURE, "failed to get permitted privilege set");
+
 	priv_basicset(pset);
+	priv_intersect(cur, pset);
+	priv_freeset(cur);
 	for (i = 0; i < ARRAY_SIZE(drop_privs); i++) {
 		if (priv_delset(pset, drop_privs[i]) != 0) {
 			err(EXIT_FAILURE,

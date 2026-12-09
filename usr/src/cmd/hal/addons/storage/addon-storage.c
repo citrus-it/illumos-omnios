@@ -3,6 +3,7 @@
  * addon-storage.c : watch removable media state changes
  *
  * Copyright 2017 Gary Mills
+ * Copyright 2026 Oxide Computer Company
  * Copyright 2009 Sun Microsystems, Inc.  All rights reserved.
  * Use is subject to license terms.
  *
@@ -272,6 +273,7 @@ drop_privileges ()
 {
 	priv_set_t *pPrivSet = NULL;
 	priv_set_t *lPrivSet = NULL;
+	priv_set_t *cPrivSet;
 
 	/*
 	 * Start with the 'basic' privilege set and then remove any
@@ -280,6 +282,11 @@ drop_privileges ()
 	if ((pPrivSet = priv_str_to_set("basic", ",", NULL)) == NULL) {
 		return;
 	}
+	if ((cPrivSet = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cPrivSet) == 0) {
+		priv_intersect(cPrivSet, pPrivSet);
+	}
+	priv_freeset(cPrivSet);
 
 	/* Clear privileges we will not need from the 'basic' set */
 	(void) priv_delset(pPrivSet, PRIV_FILE_LINK_ANY);

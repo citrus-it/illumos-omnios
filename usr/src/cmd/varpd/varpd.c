@@ -11,6 +11,7 @@
 
 /*
  * Copyright (c) 2021 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -193,7 +194,7 @@ varpd_daemonize(int dirfd)
 	sigset_t set, oset;
 	int estatus, pfds[2];
 	pid_t child;
-	priv_set_t *pset;
+	priv_set_t *pset, *cur;
 
 	/*
 	 * Set a per-process core path to be inside of /var/run/varpd. Make sure
@@ -270,7 +271,13 @@ varpd_daemonize(int dirfd)
 		abort();
 	if ((pset = priv_allocset()) == NULL)
 		abort();
+	if ((cur = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, cur) != 0) {
+		abort();
+	}
 	priv_basicset(pset);
+	priv_intersect(cur, pset);
+	priv_freeset(cur);
 	if (priv_delset(pset, PRIV_PROC_EXEC) == -1 ||
 	    priv_delset(pset, PRIV_PROC_INFO) == -1 ||
 	    priv_delset(pset, PRIV_PROC_FORK) == -1 ||

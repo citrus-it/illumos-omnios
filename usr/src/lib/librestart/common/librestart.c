@@ -22,7 +22,7 @@
 /*
  * Copyright (c) 2004, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2013, Joyent, Inc. All rights reserved.
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <libintl.h>
@@ -3476,6 +3476,36 @@ out:
 }
 
 /*
+ * Remove any basic privileges that this process doesn't hold from the method's
+ * privilege set. A zone does not necessarily have all basic privileges.
+ * Privileges outside the basic set are left alone so that a method which asks
+ * for one that is not available still fails.
+ */
+static int
+trim_basic_privs(priv_set_t *set)
+{
+	priv_set_t *basic, *perm = NULL;
+
+	if ((basic = priv_allocset()) == NULL ||
+	    (perm = priv_allocset()) == NULL ||
+	    getppriv(PRIV_PERMITTED, perm) != 0) {
+		priv_freeset(basic);
+		priv_freeset(perm);
+		return (ENOMEM);
+	}
+
+	priv_basicset(basic);
+	priv_inverse(perm);
+	priv_intersect(perm, basic);
+	priv_inverse(basic);
+	priv_intersect(basic, set);
+
+	priv_freeset(basic);
+	priv_freeset(perm);
+	return (0);
+}
+
+/*
  * Modify the current process per the given method_context.  On success, returns
  * 0.  Note that the environment is not modified by this function to include the
  * environment variables in cip->env.
@@ -3738,6 +3768,14 @@ restarter_set_method_context(struct method_context *cip, const char **fp)
 	 * We can do this by setting P as well, which keeps
 	 * PA status (see priv_can_clear_PA()).
 	 */
+
+	if ((cip->lpriv_set != NULL &&
+	    (ret = trim_basic_privs(cip->lpriv_set)) != 0) ||
+	    (cip->priv_set != NULL &&
+	    (ret = trim_basic_privs(cip->priv_set)) != 0)) {
+		*fp = NULL;
+		goto out;
+	}
 
 	*fp = "setppriv";
 

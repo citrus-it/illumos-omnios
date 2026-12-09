@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -235,6 +235,7 @@ main(void)
 		err(EXIT_FAILURE, "INTERNAL TEST FAILURE: failed to get "
 		    "current privilege set");
 	}
+	priv_intersect(ioctl_orig_set, ioctl_basic_set);
 
 	for (size_t i = 0; i < ARRAY_SIZE(i2c_ioctls); i++) {
 		if (!i2c_ioctl_test_one(&i2c_ioctls[i]))

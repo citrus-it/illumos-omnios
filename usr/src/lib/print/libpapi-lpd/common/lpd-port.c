@@ -25,6 +25,10 @@
  *
  */
 
+/*
+ * Copyright 2026 Oxide Computer Company
+ */
+
 /* $Id: lpd-port.c 155 2006-04-26 02:34:54Z ktou $ */
 
 #include <config-site.h>
@@ -686,7 +690,7 @@ main(int ac, char *av[])
 	char *host = NULL, *queue = NULL;
 	uid_t uid = getuid();
 #ifdef	PRIV_ALLSETS
-	priv_set_t *saveset;
+	priv_set_t *saveset, *cur;
 #endif
 
 	openlog("lpd-port", LOG_PID, LOG_LPR);
@@ -701,6 +705,11 @@ main(int ac, char *av[])
 	}
 
 	priv_basicset(saveset);
+	if ((cur = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cur) == 0) {
+		priv_intersect(cur, saveset);
+	}
+	priv_freeset(cur);
 	(void) priv_addset(saveset, PRIV_NET_PRIVADDR);
 	(void) priv_addset(saveset, PRIV_FILE_DAC_READ);
 	(void) priv_addset(saveset, PRIV_FILE_DAC_WRITE);

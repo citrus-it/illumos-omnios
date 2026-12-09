@@ -3,6 +3,7 @@
  * util_helper.c - HAL utilities for helper (as e.g. prober/addons) et al.
  *
  * Copyright (C) 2006 David Zeuthen, <david@fubar.dk>
+ * Copyright 2026 Oxide Computer Company
  *
  * Licensed under the Academic Free License version 2.1
  *
@@ -52,6 +53,7 @@ void
 drop_privileges(int keep_auxgroups)
 {
 	priv_set_t *pPrivSet;
+	priv_set_t *cPrivSet;
 
 	/*
 	 * Start with the 'basic' privilege set and then remove any
@@ -67,6 +69,11 @@ drop_privileges(int keep_auxgroups)
 	 * interfaces are included in the basic set.
 	 */
 	priv_basicset(pPrivSet);
+	if ((cPrivSet = priv_allocset()) != NULL &&
+	    getppriv(PRIV_PERMITTED, cPrivSet) == 0) {
+		priv_intersect(cPrivSet, pPrivSet);
+	}
+	priv_freeset(cPrivSet);
 
 	/* Clear privileges we will not need from the 'basic' set */
 	(void) priv_delset(pPrivSet, PRIV_FILE_LINK_ANY);
