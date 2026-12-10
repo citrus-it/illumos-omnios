@@ -46,6 +46,8 @@
 #include <sys/types.h>
 #include <sys/stdbool.h>
 #include <sys/errno.h>
+#include <sys/systm.h>
+#include <sys/x86_archext.h>
 
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
@@ -134,6 +136,7 @@
 #define	CPUID_8000_001D	(0x8000001D)
 #define	CPUID_8000_001E	(0x8000001E)
 #define	CPUID_8000_0020	(0x80000020)
+#define	CPUID_8000_0021	(0x80000021)
 #define	CPUID_8000_0026	(0x80000026)
 
 #define	CPUID_VM_SIGNATURE	0x40000000
@@ -829,6 +832,29 @@ legacy_emulate_cpuid(struct vcpu *vcpu, uint32_t *eax, uint32_t *ebx,
 			regs[1] = 0;
 			regs[2] = 0;
 			regs[3] = 0;
+			break;
+
+		case CPUID_8000_0021:
+			if (!vmm_is_svm())
+				goto default_leaf;
+
+			cpuid_count(func, param, regs);
+
+			/*
+			 * Processors affected by TSA do not all enumerate
+			 * VERW_CLEAR themselves, and unaffected ones do not
+			 * all set the TSA_*_NO bits. AMD expects a hypervisor
+			 * to synthesise these so that a guest can rely on
+			 * CPUID alone.
+			 */
+			if (is_x86_feature(x86_featureset, X86FSET_VERW_CLEAR))
+				regs[0] |= CPUID_AMD_8X21_EAX_VERW_CLEAR;
+			if (CPUID_TO_FAMILY(cpu_id) < 0x19) {
+				regs[2] |= CPUID_AMD_8X21_ECX_TSA_SQ_NO |
+				    CPUID_AMD_8X21_ECX_TSA_L1_NO;
+			}
+			if (CPUID_TO_FAMILY(cpu_id) < 0x1a)
+				regs[2] |= CPUID_AMD_8X21_ECX_TSA_FILL_NO;
 			break;
 
 		case CPUID_8000_0026:
