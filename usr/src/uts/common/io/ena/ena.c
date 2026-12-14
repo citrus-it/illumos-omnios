@@ -347,6 +347,10 @@
  *    o Driver code has detected an error and set the EN_STATE_ERROR
  *      bit in ena_state.
  *
+ * A reset that does not leave the device healthy is not repeated at
+ * every watchdog interval. The delay before each further attempt is
+ * doubled, up to ENA_WATCHDOG_BACKOFF_MAX intervals.
+ *
  * There is a "fatal error" asynchronous event, but common code does
  * not use that as a reason to trigger a reset, and so neither do we.
  *

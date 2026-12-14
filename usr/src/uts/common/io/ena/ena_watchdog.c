@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include "ena_hw.h"
@@ -39,7 +39,6 @@ ena_watchdog(void *arg)
 	}
 
 	if (ena->ena_state & ENA_STATE_ERROR) {
-		atomic_and_32(&ena->ena_state, ~ENA_STATE_ERROR);
 		reset = RESET_ERROR;
 		goto out;
 	}
@@ -83,50 +82,79 @@ ena_watchdog(void *arg)
 	}
 
 out:
-	if (reset != RESET_NONE) {
-		enahw_reset_reason_t reason;
+	if (reset == RESET_NONE) {
+		if (ena->ena_watchdog_backoff == 0)
+			return;
+		ena->ena_watchdog_healthy++;
+		if (ena->ena_watchdog_healthy >= ENA_WATCHDOG_BACKOFF_MAX)
+			ena->ena_watchdog_backoff = 0;
+		return;
+	}
 
-		mutex_enter(&ena->ena_lock);
-		switch (reset) {
-		case RESET_FORCED:
-			ena->ena_device_stat.eds_reset_forced.value.ui64++;
-			ena_err(ena, "forced reset");
-			reason = ENAHW_RESET_USER_TRIGGER;
-			break;
-		case RESET_ERROR:
-			/*
-			 * Whoever set the error bit will have also set the
-			 * reset reason for us.
-			 */
-			ena->ena_device_stat.eds_reset_error.value.ui64++;
-			ena_err(ena, "error state detected");
-			reason = ena->ena_reset_reason;
-			break;
-		case RESET_FATAL:
-			ena->ena_device_stat.eds_reset_fatal.value.ui64++;
-			ena_err(ena, "device reports fatal error (status 0x%x)"
-			    ", resetting", statusreg);
-			reason = ENAHW_RESET_GENERIC;
-			break;
-		case RESET_KEEPALIVE:
-			ena->ena_device_stat.eds_reset_keepalive.value.ui64++;
-			ena_err(ena, "device keepalive timeout");
-			reason = ENAHW_RESET_KEEP_ALIVE_TO;
-			break;
-		case RESET_TX_STALL:
-			ena->ena_device_stat.eds_reset_txstall.value.ui64++;
-			ena_err(ena, "TX ring 0x%x appears stalled, resetting",
-			    stalledq);
-			reason = ENAHW_RESET_MISS_TX_CMPL;
-			break;
-		default:
-			ena_panic(ena, "unhandled case in reset switch");
-		}
-		ena->ena_reset_reason = reason;
-		mutex_exit(&ena->ena_lock);
+	ena->ena_watchdog_healthy = 0;
+	if (reset != RESET_FORCED && ena->ena_watchdog_holdoff != 0) {
+		ena->ena_watchdog_holdoff--;
+		return;
+	}
 
-		if (!ena_reset(ena, reason))
-			ena_panic(ena, "failed to reset device");
+	if (reset == RESET_ERROR)
+		atomic_and_32(&ena->ena_state, ~ENA_STATE_ERROR);
+
+	enahw_reset_reason_t reason;
+
+	mutex_enter(&ena->ena_lock);
+	switch (reset) {
+	case RESET_FORCED:
+		ena->ena_device_stat.eds_reset_forced.value.ui64++;
+		ena_err(ena, "forced reset");
+		reason = ENAHW_RESET_USER_TRIGGER;
+		break;
+	case RESET_ERROR:
+		/*
+		 * Whoever set the error bit will have also set the
+		 * reset reason for us.
+		 */
+		ena->ena_device_stat.eds_reset_error.value.ui64++;
+		ena_err(ena, "error state detected");
+		reason = ena->ena_reset_reason;
+		break;
+	case RESET_FATAL:
+		ena->ena_device_stat.eds_reset_fatal.value.ui64++;
+		ena_err(ena, "device reports fatal error (status 0x%x)"
+		    ", resetting", statusreg);
+		reason = ENAHW_RESET_GENERIC;
+		break;
+	case RESET_KEEPALIVE:
+		ena->ena_device_stat.eds_reset_keepalive.value.ui64++;
+		ena_err(ena, "device keepalive timeout");
+		reason = ENAHW_RESET_KEEP_ALIVE_TO;
+		break;
+	case RESET_TX_STALL:
+		ena->ena_device_stat.eds_reset_txstall.value.ui64++;
+		ena_err(ena, "TX ring 0x%x appears stalled, resetting",
+		    stalledq);
+		reason = ENAHW_RESET_MISS_TX_CMPL;
+		break;
+	default:
+		ena_panic(ena, "unhandled case in reset switch");
+	}
+	ena->ena_reset_reason = reason;
+	mutex_exit(&ena->ena_lock);
+
+	if (!ena_reset(ena, reason))
+		ena_panic(ena, "failed to reset device");
+
+	uint32_t backoff = ena->ena_watchdog_backoff * 2;
+
+	if (backoff == 0)
+		backoff = 1;
+	ena->ena_watchdog_backoff = MIN(backoff, ENA_WATCHDOG_BACKOFF_MAX);
+	ena->ena_watchdog_holdoff = ena->ena_watchdog_backoff - 1;
+	if (ena->ena_watchdog_holdoff != 0) {
+		ena_err(ena, "device needed another reset, "
+		    "will not try again for %u seconds",
+		    ena->ena_watchdog_backoff *
+		    (uint_t)NSEC2SEC(ENA_WATCHDOG_INTERVAL_NS));
 	}
 }
 

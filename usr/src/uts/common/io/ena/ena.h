@@ -125,6 +125,14 @@ extern "C" {
 #define	ENA_TX_STALL_TIMEOUT		8
 
 /*
+ * The maximum number of watchdog intervals to wait between reset attempts.
+ * When a reset does not leave the device healthy, the wait before the next
+ * attempt is doubled, starting at one interval, until it reaches this value.
+ * Since the watchdog interval is one second, this is approximately in seconds.
+ */
+#define	ENA_WATCHDOG_BACKOFF_MAX	64
+
+/*
  * In order to avoid rapidly sending basic stats requests to the controller, we
  * impose a limit of one request every 10ms.
  */
@@ -719,6 +727,9 @@ typedef struct ena {
 	kmutex_t		ena_watchdog_lock;
 	ddi_periodic_t		ena_watchdog_periodic;
 	uint64_t		ena_watchdog_last_keepalive;
+	uint32_t		ena_watchdog_backoff;
+	uint32_t		ena_watchdog_holdoff;
+	uint32_t		ena_watchdog_healthy;
 
 	/*
 	 * PCI config space handle
