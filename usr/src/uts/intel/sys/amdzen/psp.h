@@ -216,6 +216,15 @@ typedef enum cpu2psp_mbox_cmd {
 	 */
 	C2P_MBOX_CMD_DF_REG_WRITE	= 0x1a,
 	/*
+	 * Apply the late data fabric security policy. This is sent once the
+	 * data fabric has been configured, after which the PSP no longer
+	 * accepts requests to change the registers that route I/O ports, MMIO
+	 * and PCI configuration space.
+	 *
+	 * Supported: GN, RS, BRH[D], WH
+	 */
+	C2P_MBOX_CMD_DF_LOCK		= 0x1b,
+	/*
 	 * Enable/disable PSP side support for ACPI RAS Error Injection (EINJ).
 	 *
 	 * Supported: GN, RS, BRH[D], WH

@@ -887,8 +887,11 @@ wrdf_dcmd(uintptr_t addr, uint_t flags, int argc, const mdb_arg_t *argv)
 	}
 
 	if (locked) {
-		mdb_warn("F%lux%lx is write-protected by the PSP\n", func,
-		    addr);
+		uint8_t applied = 0;
+
+		(void) mdb_readvar(&applied, "zen_df_lockdown_applied");
+		mdb_warn("F%lux%lx is write-protected by the PSP%s\n", func,
+		    addr, (applied != 0) ? " until the next reset" : "");
 		return (DCMD_ERR);
 	}
 

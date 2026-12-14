@@ -176,6 +176,21 @@ bool zen_fabric_io_pci_cfg_disabled = false;
 bool zen_power_determinism = false;
 
 /*
+ * Once the fabric has been initialised, the PSP can be asked to apply its late
+ * DF security policy. From then on the DF registers that route I/O ports, MMIO
+ * and PCI configuration space cannot be changed until the next reset, even
+ * through the PSP. This is not yet done by default. It is consumed late enough
+ * in boot that it can be set from kmdb or via system(5).
+ */
+bool zen_df_lockdown = false;
+
+/*
+ * Set once the PSP has applied that policy. The kernel does not read this. It
+ * exists so that ::wrdf in kmdb can report it.
+ */
+bool zen_df_lockdown_applied = false;
+
+/*
  * Copies the brand string into the given output buffer.  The buf and len
  * argument and return value semantics match those of snprintf(9f).
  */
@@ -3734,6 +3749,12 @@ zen_fabric_init_post_mpstartup(void)
 
 	zen_fabric_walk_iodie(fabric, zen_fabric_init_smu_late, NULL);
 	zen_gpio_watchdog();
+
+	if (zen_df_lockdown &&
+	    zen_psp_df_lock(zen_fabric_primary_iodie(fabric))) {
+		zen_df_lockdown_applied = true;
+		cmn_err(CE_CONT, "?PSP late DF security policy applied\n");
+	}
 }
 
 static int

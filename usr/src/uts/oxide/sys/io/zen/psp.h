@@ -63,6 +63,7 @@ extern bool zen_psp_df_reg_write(zen_iodie_t *, const psp_df_reg_write_t *,
     uint_t);
 extern bool zen_psp_df_mmio_config(zen_iodie_t *, uint32_t,
     const psp_df_mmio_rule_t *, uint_t);
+extern bool zen_psp_df_lock(zen_iodie_t *);
 
 #ifdef	__cplusplus
 }

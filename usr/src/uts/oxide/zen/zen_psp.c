@@ -212,3 +212,12 @@ zen_psp_df_mmio_config(zen_iodie_t *iodie, uint32_t first,
 
 	return (ret);
 }
+
+bool
+zen_psp_df_lock(zen_iodie_t *iodie)
+{
+	c2p_mbox_buffer_hdr_t buf = { .c2pmb_size = sizeof (buf) };
+
+	return (zen_psp_c2p_cmd_ok(iodie, C2P_MBOX_CMD_DF_LOCK, &buf,
+	    "DF lock"));
+}
