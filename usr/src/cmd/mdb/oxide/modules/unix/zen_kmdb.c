@@ -770,11 +770,88 @@ rddf_dcmd(uintptr_t addr, uint_t flags, int argc, const mdb_arg_t *argv)
 	return (DCMD_OK);
 }
 
+/*
+ * Determine whether the DF will discard a write from a core to a register.
+ * This is the mdb counterpart to zen_df_write_locked() in the kernel.
+ */
+static boolean_t
+df_write_locked(uint8_t sock, uint8_t func, uint16_t reg, boolean_t *lockedp)
+{
+	const boolean_t v4 = (df_props->dfp_rev >= DF_REV_4);
+	const uint_t shift = v4 ? DF_SEC_RANGE_V4_FUNC_SHIFT :
+	    DF_SEC_RANGE_V3_FUNC_SHIFT;
+	const uint16_t addr = (func << shift) | (reg >> DF_SEC_RANGE_REG_SHIFT);
+	const uint_t slice = reg >> DF_CFG_DEF_SEC_SLICE_SHIFT;
+	const uint8_t core = 1 << DF_SEC_TRUST_LVL_CORE;
+	boolean_t slocked;
+	uint32_t val;
+
+	for (uint_t i = 0; i < DF_SEC_NRANGES; i++) {
+		uint16_t base, limit;
+		uint8_t lvls;
+		boolean_t tae;
+
+		if (v4) {
+			if (!df_read32(sock, DF_SEC_RANGE_LO_V4(i), &val))
+				return (B_FALSE);
+			base = DF_SEC_RANGE_LO_V4_GET_BASE(val);
+			lvls = DF_SEC_RANGE_LO_V4_GET_LVLS(val);
+			tae = DF_SEC_RANGE_LO_V4_GET_TAE(val) != 0;
+
+			if (!df_read32(sock, DF_SEC_RANGE_HI_V4(i), &val))
+				return (B_FALSE);
+			limit = DF_SEC_RANGE_HI_V4_GET_LIMIT(val);
+		} else {
+			if (!df_read32(sock, DF_SEC_RANGE_V3(i), &val))
+				return (B_FALSE);
+			base = DF_SEC_RANGE_V3_GET_BASE(val);
+			limit = DF_SEC_RANGE_V3_GET_LIMIT(val);
+			lvls = DF_SEC_RANGE_V3_GET_LVLS(val);
+			tae = DF_SEC_RANGE_V3_GET_TAE(val) != 0;
+		}
+
+		if (addr < base || addr > limit)
+			continue;
+
+		*lockedp = !tae || (lvls & core) == 0;
+		return (B_TRUE);
+	}
+
+	if (v4) {
+		if (!df_read32(sock, DF_CFG_DEF_SEC_V4(func), &val))
+			return (B_FALSE);
+		slocked = bitx32(val, slice, slice) != 0;
+	} else {
+		const uint_t bit = func * DF_CFG_DEF_SEC_V3_FUNC_SLICES + slice;
+
+		if (!df_read32(sock, (bit < 32) ? DF_CFG_DEF_SEC_LO_V3 :
+		    DF_CFG_DEF_SEC_HI_V3, &val)) {
+			return (B_FALSE);
+		}
+		slocked = slice < DF_CFG_DEF_SEC_V3_FUNC_SLICES &&
+		    bitx32(val, bit % 32, bit % 32) != 0;
+	}
+
+	if (slocked) {
+		*lockedp = B_TRUE;
+		return (B_TRUE);
+	}
+
+	if (!df_read32(sock, v4 ? DF_CFG_DEF_SEC_MASK_V4 :
+	    DF_CFG_DEF_SEC_MASK_V3, &val)) {
+		return (B_FALSE);
+	}
+	*lockedp = (DF_CFG_DEF_SEC_MASK_GET_LVLS(val) & core) == 0;
+
+	return (B_TRUE);
+}
+
 int
 wrdf_dcmd(uintptr_t addr, uint_t flags, int argc, const mdb_arg_t *argv)
 {
 	uint_t broadcast = FALSE;
 	boolean_t inst_set = FALSE, func_set = FALSE, sock_set = FALSE;
+	boolean_t locked;
 	uintptr_t inst, func, sock;
 	u_longlong_t parse_val;
 	uint32_t val;
@@ -801,6 +878,18 @@ wrdf_dcmd(uintptr_t addr, uint_t flags, int argc, const mdb_arg_t *argv)
 	if ((ret = df_dcmd_check(addr, flags, inst_set, inst, func_set, func,
 	    sock_set, &sock, broadcast)) != DCMD_OK) {
 		return (ret);
+	}
+
+	if (!df_write_locked((uint8_t)sock, (uint8_t)func, (uint16_t)addr,
+	    &locked)) {
+		mdb_warn("failed to read the DF register security settings\n");
+		return (DCMD_ERR);
+	}
+
+	if (locked) {
+		mdb_warn("F%lux%lx is write-protected by the PSP\n", func,
+		    addr);
+		return (DCMD_ERR);
 	}
 
 	if (broadcast) {

@@ -1196,6 +1196,85 @@ typedef enum {
 #define	DF_CORE_ACCESS_CTRL_SET_CF8_EXT_EN(r, v)	bitset32(r, 0, 0, v)
 
 /*
+ * DF::CfgDefSecRegLo, DF::CfgDefSecRegHi, DF::CfgDefSecReg[7:0] -- These
+ * divide the DF's configuration space into 128 byte slices and hold a lock bit
+ * for each one. Registers in a locked slice can only be written by the PSP,
+ * unless one of the DF::CfgSecRangeReg ranges covers them and allows it. In
+ * DFv3 a function has eight slices and the pair of registers covers all eight
+ * functions, starting with the first slice of function 0 in the least
+ * significant bit. In DFv4 a function has 32 slices and there is one register
+ * for each function.
+ */
+/*CSTYLED*/
+#define	DF_CFG_DEF_SEC_LO_V3	(df_reg_def_t){ .drd_gens = DF_REV_3, \
+				.drd_func = 1, \
+				.drd_reg = 0x380 }
+/*CSTYLED*/
+#define	DF_CFG_DEF_SEC_HI_V3	(df_reg_def_t){ .drd_gens = DF_REV_3, \
+				.drd_func = 1, \
+				.drd_reg = 0x384 }
+/*CSTYLED*/
+#define	DF_CFG_DEF_SEC_V4(x)	(df_reg_def_t){ .drd_gens = DF_REV_ALL_4, \
+				.drd_func = 6, \
+				.drd_reg = 0xde0 + ((x) * 4) }
+#define	DF_CFG_DEF_SEC_SLICE_SHIFT	7
+#define	DF_CFG_DEF_SEC_V3_FUNC_SLICES	8
+
+/*
+ * DF::CfgDefSecRegMask -- The trust levels, with a bit for each, that may
+ * write to a register in a slice that is not locked.
+ */
+/*CSTYLED*/
+#define	DF_CFG_DEF_SEC_MASK_V3	(df_reg_def_t){ .drd_gens = DF_REV_3, \
+				.drd_func = 1, \
+				.drd_reg = 0x388 }
+/*CSTYLED*/
+#define	DF_CFG_DEF_SEC_MASK_V4	(df_reg_def_t){ .drd_gens = DF_REV_ALL_4, \
+				.drd_func = 6, \
+				.drd_reg = 0xd84 }
+#define	DF_CFG_DEF_SEC_MASK_GET_LVLS(r)	bitx32(r, 7, 0)
+
+/*
+ * DF::CfgSecRangeReg, DF::CfgSecRangeRegLo, DF::CfgSecRangeRegHi -- Each of
+ * these sets the trust levels that may write to a range of registers, and
+ * that applies in place of both the slice lock and the default mask. The ends
+ * of a range are inclusive. A register is identified by its function number
+ * followed by its offset divided by 4. A range without trusted access enabled
+ * cannot be written at any trust level.
+ */
+/*CSTYLED*/
+#define	DF_SEC_RANGE_V3(x)	(df_reg_def_t){ .drd_gens = DF_REV_3, \
+				.drd_func = 1, \
+				.drd_reg = 0x360 + ((x) * 4) }
+#define	DF_SEC_RANGE_V3_GET_LVLS(r)	bitx32(r, 31, 24)
+#define	DF_SEC_RANGE_V3_GET_TAE(r)	bitx32(r, 23, 23)
+#define	DF_SEC_RANGE_V3_GET_LIMIT(r)	bitx32(r, 21, 11)
+#define	DF_SEC_RANGE_V3_GET_BASE(r)	bitx32(r, 10, 0)
+#define	DF_SEC_RANGE_V3_FUNC_SHIFT	8
+/*CSTYLED*/
+#define	DF_SEC_RANGE_LO_V4(x)	(df_reg_def_t){ .drd_gens = DF_REV_ALL_4, \
+				.drd_func = 6, \
+				.drd_reg = 0xe00 + ((x) * 8) }
+/*CSTYLED*/
+#define	DF_SEC_RANGE_HI_V4(x)	(df_reg_def_t){ .drd_gens = DF_REV_ALL_4, \
+				.drd_func = 6, \
+				.drd_reg = 0xe04 + ((x) * 8) }
+#define	DF_SEC_RANGE_LO_V4_GET_LVLS(r)	bitx32(r, 31, 24)
+#define	DF_SEC_RANGE_LO_V4_GET_TAE(r)	bitx32(r, 15, 15)
+#define	DF_SEC_RANGE_LO_V4_GET_BASE(r)	bitx32(r, 12, 0)
+#define	DF_SEC_RANGE_HI_V4_GET_LIMIT(r)	bitx32(r, 12, 0)
+#define	DF_SEC_RANGE_V4_FUNC_SHIFT	10
+#define	DF_SEC_RANGE_REG_SHIFT		2
+#define	DF_SEC_NRANGES			8
+
+/*
+ * The trust level that the DF gives to most requests from a core.
+ * DF::FtiSecLvlMapReg0 has the mapping, which gives lower levels to SDP
+ * security levels 0, 4 and 6.
+ */
+#define	DF_SEC_TRUST_LVL_CORE		7
+
+/*
  * Check whether a given register definition is valid for the given DF revision.
  */
 static inline boolean_t

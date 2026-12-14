@@ -159,6 +159,7 @@ ZEN_OBJS +=			\
 	zen_pcie_ltssm.o	\
 	zen_pcie_ltssm_decode.o	\
 	zen_platform.o		\
+	zen_psp.o		\
 	zen_ras.o		\
 	zen_smn.o		\
 	zen_smu.o

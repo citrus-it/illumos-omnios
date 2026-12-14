@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #ifndef _SYS_IO_GENOA_IOHC_H
@@ -309,6 +309,9 @@ genoa_iohcdev_nbif_smn_reg(const uint8_t iohcno, const smn_reg_def_t def,
 	genoa_iohc_smn_reg(h, D_IOHC_DRAM_TOM2_LOW, 0)
 #define	IOHC_DRAM_TOM2_LOW_SET_TOM2(r, v)	bitset32(r, 31, 23, v)
 #define	IOHC_DRAM_TOM2_LOW_SET_EN(r, v)		bitset32(r, 0, 0, v)
+#define	IOHC_DRAM_TOM2_LOW_GET_TOM2(r)		bitx32(r, 31, 23)
+#define	IOHC_DRAM_TOM2_LOW_GET_EN(r)		bitx32(r, 0, 0)
+#define	IOHC_DRAM_TOM2_LOW_TOM2_SHIFT		23
 
 /*
  * IOHC::NB_UPPER_TOP_OF_DRAM2.
@@ -321,6 +324,7 @@ genoa_iohcdev_nbif_smn_reg(const uint8_t iohcno, const smn_reg_def_t def,
 #define	IOHC_DRAM_TOM2_HI(h)	\
 	genoa_iohc_smn_reg(h, D_IOHC_DRAM_TOM2_HI, 0)
 #define	IOHC_DRAM_TOM2_HI_SET_TOM2(r, v)	bitset32(r, 8, 0, v)
+#define	IOHC_DRAM_TOM2_HI_GET_TOM2(r)		bitx32(r, 8, 0)
 
 /*
  * IOHC::NB_LOWER_DRAM2_BASE. This indicates the starting address of DRAM at 4
@@ -513,6 +517,9 @@ genoa_iohcdev_nbif_smn_reg(const uint8_t iohcno, const smn_reg_def_t def,
 	genoa_iohc_smn_reg(h, D_IOHC_DRAM_TOM3, 0)
 #define	IOHC_DRAM_TOM3_SET_EN(r, v)	bitset32(r, 31, 31, v)
 #define	IOHC_DRAM_TOM3_SET_LIMIT(r, v)	bitset32(r, 29, 0, v)
+#define	IOHC_DRAM_TOM3_GET_EN(r)	bitx32(r, 31, 31)
+#define	IOHC_DRAM_TOM3_GET_LIMIT(r)	bitx32(r, 29, 0)
+#define	IOHC_DRAM_TOM3_LIMIT_SHIFT	22
 
 /*
  * IOHC::PSP_BASE_ADDR_LO. This contains the MMIO address that is used by the

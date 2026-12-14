@@ -367,8 +367,10 @@ struct zen_fabric {
 	 */
 	uint64_t		zf_tom2;
 	/*
-	 * The portion of 64-bit MMIO space used for PCIe ECAM. This gets
-	 * located above DRAM (TOM2) while taking into account the IOMMU hole.
+	 * The portion of 64-bit MMIO space used for PCIe ECAM. Prior to DFv4
+	 * this gets located above DRAM (TOM2) while taking into account the
+	 * IOMMU hole. From DFv4 it is placed by the firmware and we may not
+	 * change it.
 	 */
 	uint64_t		zf_ecam_base;
 	/*

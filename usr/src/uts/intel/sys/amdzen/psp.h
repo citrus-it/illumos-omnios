@@ -209,11 +209,25 @@ typedef enum cpu2psp_mbox_cmd {
 	 */
 	C2P_MBOX_CMD_GET_VER		= 0x19,
 	/*
+	 * Write data fabric registers that the PSP has locked against writes
+	 * from the CPU. The command buffer is a `c2p_mbox_df_reg_buffer_t`.
+	 *
+	 * Supported: GN, BRH[D]
+	 */
+	C2P_MBOX_CMD_DF_REG_WRITE	= 0x1a,
+	/*
 	 * Enable/disable PSP side support for ACPI RAS Error Injection (EINJ).
 	 *
 	 * Supported: GN, RS, BRH[D], WH
 	 */
 	C2P_MBOX_CMD_ACPI_RAS_EINJ	= 0x41,
+	/*
+	 * Provide an item of configuration to the PSP. The command buffer is a
+	 * `c2p_mbox_config_buffer_t` which identifies the item.
+	 *
+	 * Supported: GN, RS, BRH[D], WH
+	 */
+	C2P_MBOX_CMD_SET_CONFIG		= 0x5d,
 	/*
 	 * Invokes a DICE Protection Environment (DPE) operation.
 	 *
@@ -294,6 +308,96 @@ typedef struct c2p_mbox_ras_einj_buffer {
 	c2p_mbox_buffer_hdr_t	c2pmreb_hdr;
 	uint32_t		c2pmreb_action;
 } c2p_mbox_ras_einj_buffer_t;
+
+/*
+ * A single data fabric register write for `C2P_MBOX_CMD_DF_REG_WRITE`. The
+ * PSP only accepts the registers that route I/O ports and PCI configuration
+ * space, and VGA. In DFv3 these are D18F0x080 to D18F0x0FC and in DFv4 they
+ * are D18F0xC04, D18F0xC08 and D18F0xC80 to D18F0xD7C.
+ */
+typedef struct psp_df_reg_write {
+	uint8_t		pdrw_sock;
+	/*
+	 * The index of the die across the whole system and not within the
+	 * socket.
+	 */
+	uint8_t		pdrw_die;
+	uint8_t		pdrw_func;
+	/*
+	 * The instance ID of the DF component to write to, or
+	 * PSP_DF_REG_WRITE_INST_BCAST for all of them.
+	 */
+	uint8_t		pdrw_inst;
+	uint16_t	pdrw_reg;
+	uint16_t	pdrw_rsvd;
+	uint32_t	pdrw_val;
+} psp_df_reg_write_t;
+CTASSERT(sizeof (psp_df_reg_write_t) == 12);
+
+#define	PSP_DF_REG_WRITE_INST_BCAST	0xff
+#define	PSP_DF_REG_WRITE_MAX		24
+
+/*
+ * Command buffer provided for `C2P_MBOX_CMD_DF_REG_WRITE`. The PSP performs
+ * the writes in order. The size in the header is for the entries in use.
+ */
+typedef struct c2p_mbox_df_reg_buffer {
+	c2p_mbox_buffer_hdr_t	c2pmdrb_hdr;
+	uint32_t		c2pmdrb_count;
+	psp_df_reg_write_t	c2pmdrb_writes[PSP_DF_REG_WRITE_MAX];
+} c2p_mbox_df_reg_buffer_t;
+CTASSERT(sizeof (c2p_mbox_df_reg_buffer_t) == 300);
+
+/*
+ * Items of configuration that can be provided with `C2P_MBOX_CMD_SET_CONFIG`.
+ */
+typedef enum psp_config_id {
+	/*
+	 * Program data fabric MMIO routing rules. The arguments are the size
+	 * of a `psp_df_mmio_config_t` followed by the upper and then lower 32
+	 * bits of its physical address.
+	 */
+	PSP_CONFIG_ID_DF_MMIO		= 0x25,
+} psp_config_id_t;
+
+/*
+ * Command buffer provided for `C2P_MBOX_CMD_SET_CONFIG`.
+ */
+typedef struct c2p_mbox_config_buffer {
+	c2p_mbox_buffer_hdr_t	c2pmcb_hdr;
+	uint32_t		c2pmcb_id;
+	uint32_t		c2pmcb_args[4];
+} c2p_mbox_config_buffer_t;
+
+/*
+ * The register values for one data fabric MMIO routing rule. DFv3 has no
+ * extended address register and that value must be zero there. A rule with
+ * all values zero is disabled.
+ */
+typedef struct psp_df_mmio_rule {
+	uint32_t	pdmr_base;
+	uint32_t	pdmr_limit;
+	uint32_t	pdmr_ext;
+	uint32_t	pdmr_ctl;
+} psp_df_mmio_rule_t;
+
+#define	PSP_DF_MMIO_MAX_RULES		32
+
+/*
+ * The data for `PSP_CONFIG_ID_DF_MMIO`. This describes a contiguous run of
+ * rules, which the PSP programs into every data fabric instance in the system.
+ * The PSP rejects the whole request if any of the new rules overlaps DRAM,
+ * another new rule or an enabled rule that is not being replaced.
+ */
+typedef struct psp_df_mmio_config {
+	uint32_t		pdmc_first;
+	/*
+	 * The size in bytes of the rules that follow.
+	 */
+	uint32_t		pdmc_size;
+	psp_df_mmio_rule_t	pdmc_rules[PSP_DF_MMIO_MAX_RULES];
+} psp_df_mmio_config_t;
+CTASSERT(sizeof (psp_df_mmio_config_t) == 520);
 
 /*
  * SMM register accessed via MMIO.
@@ -549,6 +653,8 @@ typedef union {
 	c2p_mbox_buffer_hdr_t		c2pmb_hdr;
 	c2p_mbox_get_ver_buffer_t	c2pmb_get_ver;
 	c2p_mbox_ras_einj_buffer_t	c2pmb_ras_einj;
+	c2p_mbox_df_reg_buffer_t	c2pmb_df_reg;
+	c2p_mbox_config_buffer_t	c2pmb_config;
 	c2p_mbox_smm_info_buffer_t	c2pmb_smm_info;
 	c2p_mbox_dpe_buffer_t		c2pmb_dpe;
 } c2p_mbox_buffer_t;

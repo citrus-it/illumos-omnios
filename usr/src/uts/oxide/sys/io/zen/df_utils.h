@@ -10,7 +10,7 @@
  */
 
 /*
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -20,6 +20,7 @@
 #ifndef	_ZEN_DF_UTILS_H
 #define	_ZEN_DF_UTILS_H
 
+#include <sys/stdbool.h>
 #include <sys/amdzen/df.h>
 #include <sys/io/zen/fabric.h>
 
@@ -28,17 +29,17 @@ extern "C" {
 #endif
 
 /*
- * This allows writing to a DF register before PCI config space is setup by
+ * This allows reading a DF register before PCI config space is set up by
  * making use of CFC/CF8 I/O port-based access. Note the given register offset
- * is not limited to 8-bits as the write is performed as a FICAA/FICAD indirect
- * broadcast write.
+ * is not limited to 8-bits as the read is performed as a FICAA/FICAD indirect
+ * broadcast read.
  *
  * This may only be used before the end of zen_fabric_topo_init (which will
  * disable I/O port-based PCI config space access). After that point MMIO-based
  * access should be used exclusively for PCI config space.
  */
-extern void zen_df_mech1_indirect_bcast_write32(const uint8_t,
-    const df_reg_def_t, const uint32_t);
+extern uint32_t zen_df_mech1_indirect_bcast_read32(const uint8_t,
+    const df_reg_def_t);
 
 /*
  * The following can only be used after pcie_cfgspace_init() has been called.
@@ -69,6 +70,12 @@ extern void zen_df_bcast_write32(const zen_iodie_t *, const df_reg_def_t,
     const uint32_t);
 
 extern uint32_t zen_df_read32(zen_iodie_t *, const uint8_t, const df_reg_def_t);
+
+/*
+ * Returns whether the PSP has locked the given DF register so that it cannot
+ * be written by the CPU. Writes to a locked register are discarded.
+ */
+extern bool zen_df_write_locked(const zen_iodie_t *, const df_reg_def_t);
 
 #ifdef	__cplusplus
 }

@@ -119,6 +119,7 @@ extern const zen_iohc_nbif_ports_t turin_pcie_int_ports[TURIN_IOHC_PER_IODIE];
  */
 extern uint8_t turin_fabric_physaddr_size(void);
 extern void turin_fabric_init_tom(zen_ioms_t *, uint64_t, uint64_t, uint64_t);
+extern uint64_t turin_fabric_iohc_dram_end(zen_ioms_t *);
 extern void turin_fabric_disable_vga(zen_ioms_t *);
 extern void turin_fabric_pcie_refclk(zen_ioms_t *);
 extern void turin_fabric_set_pci_to(zen_ioms_t *, uint16_t, uint16_t);

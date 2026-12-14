@@ -38,6 +38,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/errno.h>
 #include <sys/bootconf.h>
 #include <sys/bootsvcs.h>
 #include <sys/bootinfo.h>
@@ -75,8 +76,7 @@
 #include <sys/apob.h>
 #include <sys/kapob.h>
 #include <sys/io/zen/ccx.h>
-#include <sys/io/zen/smn.h>
-#include <sys/amdzen/psp.h>
+#include <sys/io/zen/psp.h>
 
 /*
  * Comes from fs/ufsops.c.  For debugging the ramdisk/root fs operations.  Set
@@ -542,42 +542,22 @@ apob_init(void)
 static void
 wait_for_psp(void)
 {
-	/*
-	 * Values chosen based on observed delay + a fair bit of margin:
-	 * - Gimlet + Milan (EPYC 7713P 64c) ~91000 ticks
-	 * - Cosmo  + Turin (EPYC 9655P 96c) ~2800000000 ticks
-	 * (Note at this point we're still running at the boot frequency)
-	 */
-	const uint_t PSP_READY_WAIT_RETRIES = 125;
-	const uint_t PSP_READY_WAIT_SPINS = 25;
-	const uint_t PSP_READY_WAIT_DELAYMS = 50;
-
-	hrtime_t start = tsc_read();
-	x86_processor_family_t pf =
-	    _X86_CHIPREV_FAMILY(oxide_board_data->obd_cpuinfo.obc_chiprev);
-	smn_reg_t reg = PSP_C2PMBOX(pf);
+	const hrtime_t start = tsc_read();
 	uint32_t val;
 
 	eb_printf("Waiting for PSP...");
-	for (uint_t attempt = 0; attempt < PSP_READY_WAIT_RETRIES; attempt++) {
-		val = zen_smn_mech1_read(reg);
-
-		if (PSP_C2PMBOX_GET_RECOVERY(val)) {
-			eb_printf("recovery needed (mbox=%x)\n", val);
-			return;
-		}
-
-		if (PSP_C2PMBOX_GET_READY(val)) {
-			eb_printf("ready (%lld ticks)\n", tsc_read() - start);
-			return;
-		}
-
-		if (attempt > PSP_READY_WAIT_SPINS)
-			eb_pausems(PSP_READY_WAIT_DELAYMS);
+	switch (zen_psp_c2p_wait(NULL, &val)) {
+	case 0:
+		eb_printf("ready (%lld ticks)\n", tsc_read() - start);
+		break;
+	case EIO:
+		eb_printf("recovery needed (mbox=%x)\n", val);
+		break;
+	default:
+		eb_printf("timed out after %lld ticks (mbox=%x)\n",
+		    tsc_read() - start, val);
+		break;
 	}
-
-	eb_printf("timed out after %lld ticks (mbox=%x)\n",
-	    tsc_read() - start, val);
 }
 
 /*

@@ -198,6 +198,16 @@ oxide_zen_platform(void)
 	return (oxide_board_data->obd_zen_platform);
 }
 
+/*
+ * The processor family, for use before cpuid_getchiprev() is available.
+ */
+static inline x86_processor_family_t
+oxide_zen_family(void)
+{
+	ASSERT3P(oxide_board_data, !=, NULL);
+	return (chiprev_family(oxide_board_data->obd_cpuinfo.obc_chiprev));
+}
+
 #ifdef	__cplusplus
 }
 #endif

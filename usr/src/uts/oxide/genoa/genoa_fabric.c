@@ -800,6 +800,32 @@ genoa_fabric_init_tom(zen_ioms_t *ioms, uint64_t tom, uint64_t tom2,
 	zen_ioms_write(ioms, reg, val);
 }
 
+uint64_t
+genoa_fabric_iohc_dram_end(zen_ioms_t *ioms)
+{
+	const uint32_t lo = zen_ioms_read(ioms,
+	    genoa_ioms_reg(ioms, D_IOHC_DRAM_TOM2_LOW, 0));
+	const uint32_t hi = zen_ioms_read(ioms,
+	    genoa_ioms_reg(ioms, D_IOHC_DRAM_TOM2_HI, 0));
+	const uint32_t tom3 = zen_ioms_read(ioms,
+	    genoa_ioms_reg(ioms, D_IOHC_DRAM_TOM3, 0));
+	uint64_t end = 0;
+
+	if (IOHC_DRAM_TOM2_LOW_GET_EN(lo) != 0) {
+		end = ((uint64_t)IOHC_DRAM_TOM2_HI_GET_TOM2(hi) << 32) |
+		    ((uint64_t)IOHC_DRAM_TOM2_LOW_GET_TOM2(lo) <<
+		    IOHC_DRAM_TOM2_LOW_TOM2_SHIFT);
+	}
+
+	if (IOHC_DRAM_TOM3_GET_EN(tom3) != 0) {
+		end = MAX(end,
+		    ((uint64_t)IOHC_DRAM_TOM3_GET_LIMIT(tom3) + 1) <<
+		    IOHC_DRAM_TOM3_LIMIT_SHIFT);
+	}
+
+	return (end);
+}
+
 /*
  * We want to disable VGA and send all downstream accesses to its address range
  * to DRAM just as we do from the cores. This requires clearing

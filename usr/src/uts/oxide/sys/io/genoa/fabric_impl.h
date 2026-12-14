@@ -105,6 +105,7 @@ extern const zen_iohc_nbif_ports_t genoa_pcie_int_ports[GENOA_IOHC_PER_IODIE];
  * PCIe, and related.
  */
 extern void genoa_fabric_init_tom(zen_ioms_t *, uint64_t, uint64_t, uint64_t);
+extern uint64_t genoa_fabric_iohc_dram_end(zen_ioms_t *);
 extern void genoa_fabric_disable_vga(zen_ioms_t *);
 extern void genoa_fabric_pcie_refclk(zen_ioms_t *);
 extern void genoa_fabric_set_pci_to(zen_ioms_t *, uint16_t, uint16_t);

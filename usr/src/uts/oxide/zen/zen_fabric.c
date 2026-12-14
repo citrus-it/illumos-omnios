@@ -44,6 +44,7 @@
 #include <sys/io/zen/pcie_impl.h>
 #include <sys/io/zen/physaddrs.h>
 #include <sys/io/zen/platform_impl.h>
+#include <sys/io/zen/psp.h>
 #include <sys/io/zen/smn.h>
 #include <sys/io/zen/smu_impl.h>
 
@@ -239,20 +240,23 @@ zen_fabric_ecam_base(void)
  * firmware with APCB tokens:
  *     APCB_TOKEN_UID_DF_PCI_MMIO{,HI}_BASE
  *     APCB_TOKEN_UID_DF_PCI_MMIO_SIZE
- * But rather than require some fixed address in either the firmware or the OS,
- * we'll update the DF registers to match the address we've chosen. This does
- * present a bit of a chicken-and-egg problem since we've not setup PCIe
- * configuration space yet, so instead we must resort to the classic PCI
- * Configuration Mechanism #1 via x86 I/O ports.
+ * The registers are among those that the PSP locks, and it provides no way to
+ * change them, so we use the address that the firmware has chosen rather than
+ * one of our own. This does present a bit of a chicken-and-egg problem since
+ * we've not set up PCIe configuration space yet, so instead we must resort to
+ * the classic PCI Configuration Mechanism #1 via x86 I/O ports.
+ *
+ * Returns false prior to DFv4, where the DF has no such registers and the
+ * address is ours to choose.
  */
-static void
-zen_fabric_set_mmio_pci_cfg_space(uint8_t dfno, uint64_t ecam_base)
+static bool
+zen_fabric_get_mmio_pci_cfg_space(uint8_t dfno, uint64_t *basep)
 {
 	const df_rev_t df_rev = oxide_zen_platform_consts()->zpc_df_rev;
+
 	switch (df_rev) {
 	case DF_REV_3:
-		/* Nothing to do pre-DFv4 */
-		return;
+		return (false);
 	case DF_REV_4:
 	case DF_REV_4D2:
 		break;
@@ -260,35 +264,34 @@ zen_fabric_set_mmio_pci_cfg_space(uint8_t dfno, uint64_t ecam_base)
 		cmn_err(CE_PANIC, "Unsupported DF revision %d", df_rev);
 	}
 
-	uint32_t val;
-	uint64_t ecam_limit = ecam_base + PCIE_CFGSPACE_SIZE -
-	    DF_ECAM_LIMIT_EXCL;
+	const uint32_t base = zen_df_mech1_indirect_bcast_read32(dfno,
+	    DF_ECAM_BASE_V4);
+	const uint32_t base_ext = zen_df_mech1_indirect_bcast_read32(dfno,
+	    DF_ECAM_BASE_EXT_V4);
+	const uint32_t limit = zen_df_mech1_indirect_bcast_read32(dfno,
+	    DF_ECAM_LIMIT_V4);
+	const uint32_t limit_ext = zen_df_mech1_indirect_bcast_read32(dfno,
+	    DF_ECAM_LIMIT_EXT_V4);
+	const uint64_t ecam_base =
+	    ((uint64_t)DF_ECAM_EXT_V4_GET_ADDR(base_ext) <<
+	    DF_ECAM_EXT_V4_ADDR_SHIFT) |
+	    ((uint64_t)DF_ECAM_V4_GET_ADDR(base) << DF_ECAM_V4_ADDR_SHIFT);
+	const uint64_t ecam_limit =
+	    ((uint64_t)DF_ECAM_EXT_V4_GET_ADDR(limit_ext) <<
+	    DF_ECAM_EXT_V4_ADDR_SHIFT) |
+	    ((uint64_t)DF_ECAM_V4_GET_ADDR(limit) << DF_ECAM_V4_ADDR_SHIFT);
 
-	/*
-	 * Clear the enable bit while we update all the registers.
-	 */
-	val = DF_ECAM_BASE_V4_SET_EN(0, 0);
-	zen_df_mech1_indirect_bcast_write32(dfno, DF_ECAM_BASE_V4, val);
+	if (DF_ECAM_BASE_V4_GET_EN(base) == 0 ||
+	    !IS_P2ALIGNED(ecam_base, PCIE_CFGSPACE_ALIGN) ||
+	    ecam_limit != ecam_base + PCIE_CFGSPACE_SIZE - DF_ECAM_LIMIT_EXCL) {
+		cmn_err(CE_PANIC, "DF %u: cannot use the PCIe ECAM registers: "
+		    "0x%x 0x%x 0x%x 0x%x", dfno, base, base_ext, limit,
+		    limit_ext);
+	}
 
-	val = DF_ECAM_EXT_V4_SET_ADDR(0, ecam_base >>
-	    DF_ECAM_EXT_V4_ADDR_SHIFT);
-	zen_df_mech1_indirect_bcast_write32(dfno, DF_ECAM_BASE_EXT_V4, val);
+	*basep = ecam_base;
 
-	val = DF_ECAM_V4_SET_ADDR(0,
-	    ((uint32_t)ecam_limit) >> DF_ECAM_V4_ADDR_SHIFT);
-	zen_df_mech1_indirect_bcast_write32(dfno, DF_ECAM_LIMIT_V4, val);
-
-	val = DF_ECAM_EXT_V4_SET_ADDR(0, ecam_limit >>
-	    DF_ECAM_EXT_V4_ADDR_SHIFT);
-	zen_df_mech1_indirect_bcast_write32(dfno, DF_ECAM_LIMIT_EXT_V4, val);
-
-	/*
-	 * Finally, enable and write the low bits of the base address.
-	 */
-	val = DF_ECAM_BASE_V4_SET_EN(0, 1);
-	val = DF_ECAM_V4_SET_ADDR(val,
-	    ((uint32_t)ecam_base) >> DF_ECAM_V4_ADDR_SHIFT);
-	zen_df_mech1_indirect_bcast_write32(dfno, DF_ECAM_BASE_V4, val);
+	return (true);
 }
 
 /*
@@ -1448,16 +1451,20 @@ zen_fabric_topo_init_soc(zen_fabric_t *fabric, uint8_t socno)
 	soc->zs_niodies = ZEN_FABRIC_MAX_DIES_PER_SOC;
 
 	/*
-	 * We've already programmed the ECAM base for the first DF above
-	 * but we need to do the same for any subsequent I/O dies.
+	 * We've already read the ECAM base from the first DF above and it
+	 * must be the same for any subsequent I/O dies.
 	 */
 	if (socno != 0) {
+		uint64_t ecam;
+
 		/*
 		 * We assume single-die SoCs hence socno == iono but
 		 * let's be explicit about it.
 		 */
 		VERIFY3U(ZEN_FABRIC_MAX_DIES_PER_SOC, ==, 1);
-		zen_fabric_set_mmio_pci_cfg_space(socno, fabric->zf_ecam_base);
+		if (zen_fabric_get_mmio_pci_cfg_space(socno, &ecam)) {
+			VERIFY3U(ecam, ==, fabric->zf_ecam_base);
+		}
 	}
 
 	for (uint8_t dieno = 0; dieno < soc->zs_niodies; dieno++)
@@ -1510,18 +1517,19 @@ zen_fabric_topo_init(void)
 	PRM_POINT("zen_fabric_topo_init() starting...");
 
 	/*
-	 * Before we can do anything else, we must set up PCIe ECAM.  We locate
-	 * this region beyond either the end of DRAM or the IOMMU hole,
-	 * whichever is higher.  The remainder of the 64-bit MMIO space is
-	 * available for allocation to IOMSs (for e.g. PCIe devices).
+	 * Before we can do anything else, we must set up PCIe ECAM.  Prior to
+	 * DFv4 we locate this region beyond either the end of DRAM or the
+	 * IOMMU hole, whichever is higher.  The remainder of the 64-bit MMIO
+	 * space is available for allocation to IOMSs (for e.g. PCIe devices).
+	 * From DFv4 the firmware places ECAM, so the 64-bit MMIO space starts
+	 * at that same point and stops short of ECAM if that lies within it.
 	 */
 
 	fabric->zf_tom = MSR_AMD_TOM_MASK(rdmsr(MSR_AMD_TOM));
 	fabric->zf_tom2 = MSR_AMD_TOM2_MASK(rdmsr(MSR_AMD_TOM2));
 
-	fabric->zf_ecam_base = P2ROUNDUP(MAX(fabric->zf_tom2,
+	fabric->zf_mmio64_base = P2ROUNDUP(MAX(fabric->zf_tom2,
 	    ZEN_PHYSADDR_IOMMU_HOLE_END), PCIE_CFGSPACE_ALIGN);
-	fabric->zf_mmio64_base = fabric->zf_ecam_base + PCIE_CFGSPACE_SIZE;
 	/*
 	 * The last 12 GiB of the physical address space is inaccessible and
 	 * will fault on any CPU accesses and abort I/O attempts so we must
@@ -1532,10 +1540,17 @@ zen_fabric_topo_init(void)
 
 	phys_end = 1UL << physaddr_size;
 	mmio64_end = phys_end - 12UL * GIB;
+
+	if (zen_fabric_get_mmio_pci_cfg_space(0, &fabric->zf_ecam_base)) {
+		VERIFY3U(fabric->zf_ecam_base, >=, fabric->zf_mmio64_base);
+		mmio64_end = MIN(mmio64_end, fabric->zf_ecam_base);
+	} else {
+		fabric->zf_ecam_base = fabric->zf_mmio64_base;
+		fabric->zf_mmio64_base += PCIE_CFGSPACE_SIZE;
+	}
 	VERIFY3U(mmio64_end, >, fabric->zf_mmio64_base);
 	fabric->zf_mmio64_size = mmio64_end - fabric->zf_mmio64_base;
 
-	zen_fabric_set_mmio_pci_cfg_space(0, fabric->zf_ecam_base);
 	pcie_cfgspace_init();
 
 	/*
@@ -1900,6 +1915,116 @@ zen_route_pci_bus(zen_fabric_t *fabric)
 	}
 }
 
+static zen_iodie_t *
+zen_fabric_primary_iodie(zen_fabric_t *fabric)
+{
+	zen_iodie_t *iodie = &fabric->zf_socs[0].zs_iodies[0];
+
+	VERIFY3U(iodie->zi_flags & ZEN_IODIE_F_PRIMARY, !=, 0);
+	return (iodie);
+}
+
+/*
+ * A list of broadcast writes to the DF registers that route I/O ports or MMIO.
+ */
+#define	ZEN_DF_WRITES_MAX	(4 * ZEN_MAX_MMIO_RULES)
+CTASSERT(ZEN_DF_WRITES_MAX >= 2 * ZEN_MAX_IO_RULES);
+
+typedef struct zen_df_write {
+	df_reg_def_t	zdw_reg;
+	uint32_t	zdw_val;
+} zen_df_write_t;
+
+typedef struct zen_df_writes {
+	uint_t		zdws_count;
+	zen_df_write_t	zdws_writes[ZEN_DF_WRITES_MAX];
+} zen_df_writes_t;
+
+static void
+zen_df_writes_add(zen_df_writes_t *zdws, const df_reg_def_t reg,
+    const uint32_t val)
+{
+	zen_df_write_t *zdw;
+
+	VERIFY3U(zdws->zdws_count, <, ARRAY_SIZE(zdws->zdws_writes));
+	zdw = &zdws->zdws_writes[zdws->zdws_count++];
+	zdw->zdw_reg = reg;
+	zdw->zdw_val = val;
+}
+
+static void
+zen_df_writes_direct(zen_iodie_t *iodie, const zen_df_writes_t *zdws)
+{
+	for (uint_t i = 0; i < zdws->zdws_count; i++) {
+		const zen_df_write_t *zdw = &zdws->zdws_writes[i];
+
+		zen_df_bcast_write32(iodie, zdw->zdw_reg, zdw->zdw_val);
+	}
+}
+
+/*
+ * Have the PSP make the writes for us, as we need to do when it has locked the
+ * registers. Only the registers that route I/O ports are written this way. The
+ * MMIO routing rules have a separate PSP interface.
+ */
+static void
+zen_df_writes_psp(zen_iodie_t *iodie, const zen_df_writes_t *zdws)
+{
+	zen_fabric_t *fabric = iodie->zi_soc->zs_fabric;
+	const uint8_t socno = iodie->zi_soc->zs_num;
+	psp_df_reg_write_t writes[2 * ZEN_MAX_IO_RULES] = { 0 };
+
+	/*
+	 * C2P_MBOX_CMD_DF_REG_WRITE identifies a die by its index across the
+	 * whole system. With a single die in each socket that is the socket
+	 * number. XXX Venice has two IO dies in each socket and a different
+	 * command for these writes, 0x93, which instead takes the number of
+	 * the die within its socket.
+	 */
+	CTASSERT(ZEN_FABRIC_MAX_DIES_PER_SOC == 1);
+
+	VERIFY3U(zdws->zdws_count, <=, ARRAY_SIZE(writes));
+	for (uint_t i = 0; i < zdws->zdws_count; i++) {
+		const zen_df_write_t *zdw = &zdws->zdws_writes[i];
+
+		writes[i].pdrw_sock = socno;
+		writes[i].pdrw_die = socno;
+		writes[i].pdrw_func = zdw->zdw_reg.drd_func;
+		writes[i].pdrw_inst = PSP_DF_REG_WRITE_INST_BCAST;
+		writes[i].pdrw_reg = zdw->zdw_reg.drd_reg;
+		writes[i].pdrw_val = zdw->zdw_val;
+	}
+
+	if (!zen_psp_df_reg_write(zen_fabric_primary_iodie(fabric), writes,
+	    zdws->zdws_count)) {
+		cmn_err(CE_PANIC, "Socket %u IO die %u: the PSP did not "
+		    "program the DF routing registers", socno, iodie->zi_num);
+	}
+}
+
+/*
+ * The DF discards a write to a locked register without any indication, and
+ * the PSP does the same with a request to write to a die that it does not
+ * recognise. Read each register back to be sure that the fabric is routed in
+ * the way that we expect.
+ */
+static void
+zen_df_writes_verify(zen_iodie_t *iodie, const zen_df_writes_t *zdws)
+{
+	for (uint_t i = 0; i < zdws->zdws_count; i++) {
+		const zen_df_write_t *zdw = &zdws->zdws_writes[i];
+		const uint32_t val = zen_df_bcast_read32(iodie, zdw->zdw_reg);
+
+		if (val != zdw->zdw_val) {
+			cmn_err(CE_PANIC, "Socket %u IO die %u: DF routing "
+			    "register F%ux%x is 0x%x, expected 0x%x",
+			    iodie->zi_soc->zs_num, iodie->zi_num,
+			    zdw->zdw_reg.drd_func, zdw->zdw_reg.drd_reg, val,
+			    zdw->zdw_val);
+		}
+	}
+}
+
 #define	ZEN_SEC_IOMS_GEN_IO_SPACE	0x1000
 
 typedef struct zen_route_io {
@@ -1996,6 +2121,7 @@ zen_io_ports_assign(zen_iodie_t *iodie, void *arg)
 {
 	const df_rev_t df_rev = oxide_zen_platform_consts()->zpc_df_rev;
 	zen_route_io_t *zri = arg;
+	zen_df_writes_t zdws = { 0 };
 
 	for (uint32_t i = 0; i < zri->zri_cur; i++) {
 		uint32_t base = 0, limit = 0;
@@ -2012,8 +2138,8 @@ zen_io_ports_assign(zen_iodie_t *iodie, void *arg)
 			limit = DF_IO_LIMIT_V2_SET_LIMIT(limit,
 			    zri->zri_limits[i] >> DF_IO_LIMIT_SHIFT);
 
-			zen_df_bcast_write32(iodie, DF_IO_LIMIT_V2(i), limit);
-			zen_df_bcast_write32(iodie, DF_IO_BASE_V2(i), base);
+			zen_df_writes_add(&zdws, DF_IO_LIMIT_V2(i), limit);
+			zen_df_writes_add(&zdws, DF_IO_BASE_V2(i), base);
 			break;
 		case DF_REV_4:
 		case DF_REV_4D2:
@@ -2030,13 +2156,24 @@ zen_io_ports_assign(zen_iodie_t *iodie, void *arg)
 			limit = DF_IO_LIMIT_V4_SET_LIMIT(limit,
 			    zri->zri_limits[i] >> DF_IO_LIMIT_SHIFT);
 
-			zen_df_bcast_write32(iodie, DF_IO_LIMIT_V4(i), limit);
-			zen_df_bcast_write32(iodie, DF_IO_BASE_V4(i), base);
+			zen_df_writes_add(&zdws, DF_IO_LIMIT_V4(i), limit);
+			zen_df_writes_add(&zdws, DF_IO_BASE_V4(i), base);
 			break;
 		default:
 			cmn_err(CE_PANIC, "Unsupported DF revision %d", df_rev);
 		}
 	}
+
+	if (zen_df_write_locked(iodie, zdws.zdws_writes[0].zdw_reg)) {
+		cmn_err(CE_CONT,
+		    "?Socket %u IO die %u: DF I/O port routing is locked, "
+		    "programming through the PSP\n",
+		    iodie->zi_soc->zs_num, iodie->zi_num);
+		zen_df_writes_psp(iodie, &zdws);
+	} else {
+		zen_df_writes_direct(iodie, &zdws);
+	}
+	zen_df_writes_verify(iodie, &zdws);
 
 	return (0);
 }
@@ -2129,6 +2266,7 @@ typedef struct zen_mmio_route_tracker {
 	uint64_t		zmrt_mmio64_base;
 	size_t			zmrt_mmio64_size_per_ioms;
 	zen_mmio_route_t	zmrt_routes[ZEN_MAX_MMIO_RULES];
+	bool			zmrt_psp;
 } zen_mmio_route_tracker_t;
 
 /*
@@ -2310,60 +2448,120 @@ zen_populate_iommu_ioapic_device_ids(uint16_t *device_ids, size_t ndevice_ids)
 }
 
 /*
+ * Determine the values of the registers that make up an MMIO rule.
+ */
+static void
+zen_mmio_rule(const zen_mmio_route_t *route, psp_df_mmio_rule_t *rule)
+{
+	const df_rev_t df_rev = oxide_zen_platform_consts()->zpc_df_rev;
+	const uint32_t dest = route->zmr_dest;
+	uint32_t ext_base, ext_limit;
+	uint32_t ctrl = 0;
+	uint32_t ext = 0;
+
+	ctrl = DF_MMIO_CTL_SET_RE(ctrl, 1);
+	ctrl = DF_MMIO_CTL_SET_WE(ctrl, 1);
+
+	switch (df_rev) {
+	case DF_REV_3:
+		ctrl = DF_MMIO_CTL_V3_SET_DEST_ID(ctrl, dest);
+		break;
+	case DF_REV_4:
+	case DF_REV_4D2:
+		ctrl = (df_rev == DF_REV_4) ?
+		    DF_MMIO_CTL_V4_SET_DEST_ID(ctrl, dest) :
+		    DF_MMIO_CTL_V4D2_SET_DEST_ID(ctrl, dest);
+
+		ext_base = route->zmr_base >> DF_MMIO_EXT_SHIFT;
+		ext_limit = route->zmr_limit >> DF_MMIO_EXT_SHIFT;
+
+		ext = DF_MMIO_EXT_V4_SET_BASE(ext, ext_base);
+		ext = DF_MMIO_EXT_V4_SET_LIMIT(ext, ext_limit);
+		break;
+	default:
+		cmn_err(CE_PANIC, "Unsupported DF revision %d", df_rev);
+	}
+
+	rule->pdmr_base = route->zmr_base >> DF_MMIO_SHIFT;
+	rule->pdmr_limit = route->zmr_limit >> DF_MMIO_SHIFT;
+	rule->pdmr_ext = ext;
+	rule->pdmr_ctl = ctrl;
+}
+
+/*
  * We need to set the three registers that make up an MMIO rule. Importantly we
  * set the control register last as that's what contains the effective enable
- * bits.
+ * bits. If the PSP has already programmed the rules for us then all that is
+ * left to do here is to check them.
  */
 static int
 zen_mmio_assign(zen_iodie_t *iodie, void *arg)
 {
 	const df_rev_t df_rev = oxide_zen_platform_consts()->zpc_df_rev;
 	zen_mmio_route_tracker_t *zrm = arg;
+	zen_df_writes_t zdws = { 0 };
 
 	for (uint32_t i = 0; i < zrm->zmrt_cur; i++) {
-		const zen_mmio_route_t *route = &zrm->zmrt_routes[i];
-		uint32_t base, limit, dest;
-		uint32_t ext_base, ext_limit;
-		uint32_t ctrl = 0;
-		uint32_t ext = 0;
+		psp_df_mmio_rule_t rule;
 
-		base = route->zmr_base >> DF_MMIO_SHIFT;
-		limit = route->zmr_limit >> DF_MMIO_SHIFT;
-		dest = route->zmr_dest;
-
-		ctrl = DF_MMIO_CTL_SET_RE(ctrl, 1);
-		ctrl = DF_MMIO_CTL_SET_WE(ctrl, 1);
+		zen_mmio_rule(&zrm->zmrt_routes[i], &rule);
 
 		switch (df_rev) {
 		case DF_REV_3:
-			ctrl = DF_MMIO_CTL_V3_SET_DEST_ID(ctrl, dest);
-			zen_df_bcast_write32(iodie, DF_MMIO_BASE_V2(i), base);
-			zen_df_bcast_write32(iodie, DF_MMIO_LIMIT_V2(i), limit);
-			zen_df_bcast_write32(iodie, DF_MMIO_CTL_V2(i), ctrl);
+			zen_df_writes_add(&zdws, DF_MMIO_BASE_V2(i),
+			    rule.pdmr_base);
+			zen_df_writes_add(&zdws, DF_MMIO_LIMIT_V2(i),
+			    rule.pdmr_limit);
+			zen_df_writes_add(&zdws, DF_MMIO_CTL_V2(i),
+			    rule.pdmr_ctl);
 			break;
 		case DF_REV_4:
 		case DF_REV_4D2:
-			ctrl = df_rev == DF_REV_4 ?
-			    DF_MMIO_CTL_V4_SET_DEST_ID(ctrl, dest) :
-			    DF_MMIO_CTL_V4D2_SET_DEST_ID(ctrl, dest);
-
-			ext_base = route->zmr_base >> DF_MMIO_EXT_SHIFT;
-			ext_limit = route->zmr_limit >> DF_MMIO_EXT_SHIFT;
-
-			ext = DF_MMIO_EXT_V4_SET_BASE(ext, ext_base);
-			ext = DF_MMIO_EXT_V4_SET_LIMIT(ext, ext_limit);
-
-			zen_df_bcast_write32(iodie, DF_MMIO_BASE_V4(i), base);
-			zen_df_bcast_write32(iodie, DF_MMIO_LIMIT_V4(i), limit);
-			zen_df_bcast_write32(iodie, DF_MMIO_EXT_V4(i), ext);
-			zen_df_bcast_write32(iodie, DF_MMIO_CTL_V4(i), ctrl);
+			zen_df_writes_add(&zdws, DF_MMIO_BASE_V4(i),
+			    rule.pdmr_base);
+			zen_df_writes_add(&zdws, DF_MMIO_LIMIT_V4(i),
+			    rule.pdmr_limit);
+			zen_df_writes_add(&zdws, DF_MMIO_EXT_V4(i),
+			    rule.pdmr_ext);
+			zen_df_writes_add(&zdws, DF_MMIO_CTL_V4(i),
+			    rule.pdmr_ctl);
 			break;
 		default:
 			cmn_err(CE_PANIC, "Unsupported DF revision %d", df_rev);
 		}
 	}
 
+	if (!zrm->zmrt_psp)
+		zen_df_writes_direct(iodie, &zdws);
+	zen_df_writes_verify(iodie, &zdws);
+
 	return (0);
+}
+
+/*
+ * Have the PSP program the MMIO rules, as we need to do when it has locked
+ * the registers. Helpfully, it programs them into every DF in the system.
+ */
+static void
+zen_mmio_assign_psp(zen_fabric_t *fabric, const zen_mmio_route_tracker_t *zrm)
+{
+	psp_df_mmio_rule_t rules[ZEN_MAX_MMIO_RULES] = { 0 };
+
+	CTASSERT(ZEN_MAX_MMIO_RULES <= PSP_DF_MMIO_MAX_RULES);
+	for (uint32_t i = 0; i < zrm->zmrt_cur; i++)
+		zen_mmio_rule(&zrm->zmrt_routes[i], &rules[i]);
+
+	/*
+	 * The PSP rejects the request if one of the new rules overlaps a rule
+	 * that is enabled and not being replaced. We have routed all of the
+	 * MMIO space, so every rule is sent and any that we have not used are
+	 * disabled.
+	 */
+	if (!zen_psp_df_mmio_config(zen_fabric_primary_iodie(fabric), 0, rules,
+	    zrm->zmrt_max_nroutes)) {
+		cmn_err(CE_PANIC,
+		    "the PSP did not program the DF MMIO routing rules");
+	}
 }
 
 /*
@@ -2394,10 +2592,11 @@ zen_mmio_assign(zen_iodie_t *iodie, void *arg)
  *     subregions, we only reserve a small amount of space for MMIO.
  *
  * 64-bit space is also simple. We determine whether TOM2, or the top of the
- * second hole (ZEN_PHYSADDR_IOMMU_HOLE_END), is higher, and we map 256 MiB ECAM
- * region there; above that, we divide the remaining physical address space
- * evenly between IOMSes, creating 64-bit subregions.  The position of each is
- * calculated from the zen_fabric_t's zf_mmio64_base and zf_mmio64_size members.
+ * second hole (ZEN_PHYSADDR_IOMMU_HOLE_END), is higher, and prior to DFv4 we
+ * map 256 MiB ECAM region there; above that, we divide the remaining physical
+ * address space evenly between IOMSes, creating 64-bit subregions.  The
+ * position of each is calculated from the zen_fabric_t's zf_mmio64_base and
+ * zf_mmio64_size members.
  *
  * Our general assumption with this strategy is that 64-bit MMIO is plentiful
  * and that's what we'd rather assign and use, but we are constrained in some
@@ -2416,6 +2615,7 @@ zen_route_mmio(zen_fabric_t *fabric)
 	const uint32_t size32_per_ioms = size32 / nioms;
 	const zen_platform_consts_t *platform_consts =
 	    oxide_zen_platform_consts();
+	const df_rev_t df_rev = platform_consts->zpc_df_rev;
 
 	VERIFY3U(platform_consts->zpc_max_mmiorr, <=, ZEN_MAX_MMIO_RULES);
 	VERIFY3U(ZEN_PHYSADDR_COMPAT_MMIO, >, base32);
@@ -2449,6 +2649,14 @@ zen_route_mmio(zen_fabric_t *fabric)
 	    2 * ZEN_SEC_IOMS_GEN_MMIO64_SPACE);
 
 	(void) zen_fabric_walk_ioms(fabric, zen_mmio_allocate, &zrm);
+
+	zrm.zmrt_psp = zen_df_write_locked(zen_fabric_primary_iodie(fabric),
+	    (df_rev == DF_REV_3) ? DF_MMIO_BASE_V2(0) : DF_MMIO_BASE_V4(0));
+	if (zrm.zmrt_psp) {
+		cmn_err(CE_CONT, "?DF MMIO routing is locked, "
+		    "programming through the PSP\n");
+		zen_mmio_assign_psp(fabric, &zrm);
+	}
 	(void) zen_fabric_walk_iodie(fabric, zen_mmio_assign, &zrm);
 }
 
@@ -2460,9 +2668,10 @@ zen_route_mmio(zen_fabric_t *fabric)
  * register in the IOHC for indicating DRAM/MMIO splits.
  */
 static int
-zen_fabric_init_tom(zen_ioms_t *ioms, void *arg __unused)
+zen_fabric_init_tom(zen_ioms_t *ioms, void *arg)
 {
 	const zen_fabric_ops_t *fabric_ops = oxide_zen_fabric_ops();
+	uint64_t *dram_end = arg;
 	uint64_t tom, tom2, tom3;
 	zen_fabric_t *fabric = ioms->zio_nbio->zn_iodie->zi_soc->zs_fabric;
 
@@ -2482,7 +2691,33 @@ zen_fabric_init_tom(zen_ioms_t *ioms, void *arg __unused)
 	VERIFY3P(fabric_ops->zfo_init_tom, !=, NULL);
 	(fabric_ops->zfo_init_tom)(ioms, tom, tom2, tom3);
 
+	VERIFY3P(fabric_ops->zfo_iohc_dram_end, !=, NULL);
+	*dram_end = MAX(*dram_end, (fabric_ops->zfo_iohc_dram_end)(ioms));
+
 	return (0);
+}
+
+/*
+ * 64-bit MMIO must start above everything that the IOHCs treat as DRAM. That
+ * can be higher than the end of DRAM that we calculated and attempted to
+ * program earlier, as firmware may write-protect the registers after setting
+ * them.
+ */
+static void
+zen_fabric_mmio64_above_dram(zen_fabric_t *fabric, uint64_t dram_end)
+{
+	const uint64_t base = P2ROUNDUP(dram_end, PCIE_CFGSPACE_ALIGN);
+	const uint64_t end = fabric->zf_mmio64_base + fabric->zf_mmio64_size;
+
+	if (base <= fabric->zf_mmio64_base)
+		return;
+
+	VERIFY3U(base, <, end);
+	cmn_err(CE_CONT,
+	    "?Moved 64-bit MMIO base from 0x%lx to IOHC end of DRAM 0x%lx\n",
+	    fabric->zf_mmio64_base, base);
+	fabric->zf_mmio64_base = base;
+	fabric->zf_mmio64_size = end - base;
 }
 
 static int
@@ -3263,6 +3498,7 @@ zen_fabric_init(void)
 {
 	const zen_fabric_ops_t *fabric_ops = oxide_zen_fabric_ops();
 	zen_fabric_t *fabric = &zen_fabric;
+	uint64_t dram_end = 0;
 
 	/*
 	 * XXX We're missing initialization of some different pieces of the
@@ -3284,6 +3520,16 @@ zen_fabric_init(void)
 	zen_fabric_walk_ioms(fabric, zen_fabric_init_memlists, NULL);
 
 	/*
+	 * While DRAM training seems to have programmed the initial memory
+	 * settings for our boot CPU and the DF, it is not done on the various
+	 * IOMS instances. It is up to us to program that across them all. This
+	 * comes before MMIO is routed as 64-bit MMIO has to be placed above
+	 * whatever the IOHCs end up treating as DRAM.
+	 */
+	zen_fabric_walk_ioms(fabric, zen_fabric_init_tom, &dram_end);
+	zen_fabric_mmio64_above_dram(fabric, dram_end);
+
+	/*
 	 * When we come out of reset, the PSP and/or SMU have set up our DRAM
 	 * routing rules and the PCI bus routing rules. We need to go through
 	 * and save this information as well as set up I/O ports and MMIO. This
@@ -3293,13 +3539,6 @@ zen_fabric_init(void)
 	zen_route_pci_bus(fabric);
 	zen_route_io_ports(fabric);
 	zen_route_mmio(fabric);
-
-	/*
-	 * While DRAM training seems to have programmed the initial memory
-	 * settings for our boot CPU and the DF, it is not done on the various
-	 * IOMS instances. It is up to us to program that across them all.
-	 */
-	zen_fabric_walk_ioms(fabric, zen_fabric_init_tom, NULL);
 
 	/*
 	 * With MMIO routed and the IOHC's understanding of TOM set up, we also

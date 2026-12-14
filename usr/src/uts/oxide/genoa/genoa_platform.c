@@ -83,6 +83,7 @@ static const zen_fabric_ops_t genoa_fabric_ops = {
 
 	.zfo_physaddr_size = zen_fabric_physaddr_size,
 	.zfo_init_tom = genoa_fabric_init_tom,
+	.zfo_iohc_dram_end = genoa_fabric_iohc_dram_end,
 	.zfo_disable_vga = genoa_fabric_disable_vga,
 	.zfo_iohc_pci_ids = zen_null_fabric_iohc_pci_ids, /* skip for genoa */
 	.zfo_pcie_refclk = genoa_fabric_pcie_refclk,

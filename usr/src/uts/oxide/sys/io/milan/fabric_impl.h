@@ -119,6 +119,7 @@ extern const zen_nbif_info_t
  * PCIe, and related.
  */
 extern void milan_fabric_init_tom(zen_ioms_t *, uint64_t, uint64_t, uint64_t);
+extern uint64_t milan_fabric_iohc_dram_end(zen_ioms_t *);
 extern void milan_fabric_disable_vga(zen_ioms_t *);
 extern void milan_fabric_iohc_pci_ids(zen_ioms_t *);
 extern void milan_fabric_pcie_refclk(zen_ioms_t *);

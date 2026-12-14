@@ -117,6 +117,12 @@ typedef struct zen_fabric_ops {
 	    uint64_t);
 
 	/*
+	 * Return the address at which the IOHC considers DRAM above 4 GiB to
+	 * end, or 0 if it has none.
+	 */
+	uint64_t	(*zfo_iohc_dram_end)(zen_ioms_t *);
+
+	/*
 	 * Disable the VGA MMIO hole.
 	 */
 	void		(*zfo_disable_vga)(zen_ioms_t *);

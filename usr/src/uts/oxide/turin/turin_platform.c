@@ -97,6 +97,7 @@ static const zen_fabric_ops_t turin_fabric_ops = {
 
 	.zfo_physaddr_size = turin_fabric_physaddr_size,
 	.zfo_init_tom = turin_fabric_init_tom,
+	.zfo_iohc_dram_end = turin_fabric_iohc_dram_end,
 	.zfo_disable_vga = turin_fabric_disable_vga,
 	.zfo_iohc_pci_ids = zen_null_fabric_iohc_pci_ids, /* skip for turin */
 	.zfo_pcie_refclk = turin_fabric_pcie_refclk,
