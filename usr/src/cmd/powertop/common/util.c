@@ -1,6 +1,7 @@
 /*
  * Copyright 2009, Intel Corporation
  * Copyright 2009, Sun Microsystems, Inc
+ * Copyright 2026 Oxide Computer Company
  *
  * This file is part of PowerTOP
  *
@@ -93,13 +94,14 @@ pt_enumerate_cpus(void)
 
 	/* Fall back to one CPU if any of the sysconf calls above failed */
 	if (max == -1 || cpus_conf == -1) {
-		max = cpus_conf = 1;
+		max = 0;
+		cpus_conf = 1;
 	}
 
 	if ((g_cpu_table = malloc(cpus_conf * sizeof (processorid_t))) == NULL)
 		return (0);
 
-	for (cpuid = 0; cpuid < max; cpuid++) {
+	for (cpuid = 0; cpuid <= max; cpuid++) {
 		if (p_online(cpuid, P_STATUS) != -1) {
 			g_cpu_table[ncpus] = cpuid;
 			ncpus++;

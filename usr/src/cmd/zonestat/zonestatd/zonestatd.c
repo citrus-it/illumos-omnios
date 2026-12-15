@@ -1278,7 +1278,7 @@ zsd_lookup_insert_cpu(zsd_ctl_t *ctl, processorid_t cpuid)
 {
 	zsd_cpu_t *cpu;
 
-	assert(cpuid < ctl->zsctl_maxcpuid);
+	assert(cpuid <= ctl->zsctl_maxcpuid);
 	cpu = &(ctl->zsctl_cpu_array[cpuid]);
 	assert(cpuid == cpu->zsc_id);
 

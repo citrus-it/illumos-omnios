@@ -26,7 +26,7 @@
 /*
  * Copyright (c) 2018, Joyent, Inc.
  * Copyright 2022 OmniOS Community Edition (OmniOSce) Association.
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <sys/bitext.h>
@@ -1114,17 +1114,17 @@ main(int argc, char *argv[])
 		cpuid_max = (processorid_t)sysconf(_SC_CPUID_MAX);
 
 		if ((revp = (uint32_t *)
-		    malloc(cpuid_max * sizeof (uint32_t))) == NULL) {
+		    malloc((cpuid_max + 1) * sizeof (uint32_t))) == NULL) {
 			rc = EM_SYS;
 			ucode_perror("malloc", rc);
 			goto out;
 		}
 
-		for (i = 0; i < cpuid_max; i++)
+		for (i = 0; i <= cpuid_max; i++)
 			revp[i] = (uint32_t)-1;
 
 		info.ugv_rev = revp;
-		info.ugv_size = cpuid_max;
+		info.ugv_size = cpuid_max + 1;
 		info.ugv_errno = EM_OK;
 		tmprc = ioctl(dev_fd, UCODE_GET_VERSION, &info);
 		rc = info.ugv_errno;
@@ -1135,7 +1135,7 @@ main(int argc, char *argv[])
 
 		if (rc == EM_OK) {
 			(void) printf(gettext("CPU\tMicrocode Version\n"));
-			for (i = 0; i < cpuid_max; i++) {
+			for (i = 0; i <= cpuid_max; i++) {
 				if (info.ugv_rev[i] == (uint32_t)-1)
 					continue;
 				(void) printf("%d\t0x%x\n", i, info.ugv_rev[i]);
