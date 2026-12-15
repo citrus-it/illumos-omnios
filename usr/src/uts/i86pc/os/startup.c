@@ -26,7 +26,7 @@
  * Copyright 2020 Joyent, Inc.
  * Copyright (c) 2015 by Delphix. All rights reserved.
  * Copyright (c) 2020 Carlos Neira <cneirabustos@gmail.com>
- * Copyright 2025 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  * Copyright 2025 Edgecast Cloud LLC.
  * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
@@ -348,8 +348,10 @@ static pgcnt_t kphysm_init(page_t *, pgcnt_t);
 
 /*
  *		64-bit Kernel's Virtual memory layout. (assuming 64 bit app)
- *			+-----------------------+
- *			|	debugger (?)	|
+ *			+-----------------------+- top of address space
+ *			|      unused		|
+ * 0xFFFFFFFF.FFE00000  |-----------------------|- SEGDEBUGBASE + SEGDEBUGSIZE
+ *			|	debugger	| (mapped when kmdb is loaded)
  * 0xFFFFFFFF.FF800000  |-----------------------|- SEGDEBUGBASE
  *			|      unused		|
  *			+-----------------------+

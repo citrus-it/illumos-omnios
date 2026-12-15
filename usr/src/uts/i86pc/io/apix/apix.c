@@ -838,6 +838,12 @@ apix_disable_intr(processorid_t cpun)
 
 	lock_set(&apix_lock);
 
+	if ((apic_cpus[cpun].aci_status & APIC_CPU_SUSPEND) == 0 &&
+	    apic_last_bind_cpu(cpun)) {
+		lock_clear(&apix_lock);
+		return (PSM_FAILURE);
+	}
+
 	apic_cpus[cpun].aci_status &= ~APIC_CPU_INTR_ENABLE;
 	apic_cpus[cpun].aci_curipl = 0;
 
@@ -1246,7 +1252,7 @@ apix_intr_ops(dev_info_t *dip, ddi_intr_handle_impl_t *hdlp,
 		 */
 		*result = EINVAL;
 		target = (int)(intptr_t)hdlp->ih_private;
-		if (!apic_cpu_in_range(target)) {
+		if (!apic_cpu_in_bind_range(target)) {
 			DDI_INTR_IMPLDBG((CE_WARN,
 			    "[grp_]set_cpu: cpu out of range: %d\n", target));
 			return (PSM_FAILURE);

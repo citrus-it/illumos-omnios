@@ -21,6 +21,7 @@
 /*
  * Copyright (c) 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2017 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #ifndef __SYS_APIX_APIX_H
@@ -217,7 +218,7 @@ extern int apic_intr_policy;
 extern iflag_t apic_sci_flags;
 extern int apic_hpet_vect;
 extern iflag_t apic_hpet_flags;
-extern int	apic_redist_cpu_skip;
+extern cpuset_t	apic_redist_cpu_skip;
 extern int	apic_num_imbalance;
 extern int	apic_num_rebind;
 extern struct apic_io_intr *apic_io_intrp;

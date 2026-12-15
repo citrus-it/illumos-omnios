@@ -22,6 +22,7 @@
  * Copyright (c) 2005, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2013 Pluribus Networks, Inc.
  * Copyright 2017 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -901,7 +902,7 @@ apic_intr_ops(dev_info_t *dip, ddi_intr_handle_impl_t *hdlp,
 		 * a CPU value.
 		 */
 		new_cpu = (int)(intptr_t)hdlp->ih_private;
-		if (!apic_cpu_in_range(new_cpu)) {
+		if (!apic_cpu_in_bind_range(new_cpu)) {
 			DDI_INTR_IMPLDBG((CE_CONT,
 			    "[grp_]set_cpu: cpu out of range: %d\n", new_cpu));
 			*result = EINVAL;

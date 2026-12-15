@@ -24,7 +24,7 @@
  * Copyright (c) 2017 by Delphix. All rights reserved.
  * Copyright 2020 Joyent, Inc.
  * Copyright 2020 RackTop Systems, Inc.
- * Copyright 2020 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 /*
  * Copyright (c) 2010, Intel Corporation.
@@ -173,7 +173,7 @@ int	apic_redistribute_sample_interval = NANOSEC / 100; /* 10 millisec */
  */
 int	apic_sample_factor_redistribution = 101;
 
-int	apic_redist_cpu_skip = 0;
+cpuset_t apic_redist_cpu_skip;
 int	apic_num_imbalance = 0;
 int	apic_num_rebind = 0;
 
@@ -184,6 +184,15 @@ int	apic_num_rebind = 0;
 int	apic_max_nproc = -1;
 int	apic_nproc = 0;
 size_t	apic_cpus_size = 0;
+
+/*
+ * The highest local APIC ID to which device interrupts are directed. Without
+ * interrupt remapping, the destination in an MSI address or an I/O APIC
+ * redirection table entry is 8 bits wide and all ones means every CPU. This
+ * does not apply to IPIs.
+ */
+uint32_t apic_intr_max_procid = 0xfe;
+
 int	apic_defconf = 0;
 int	apic_irq_translate = 0;
 int	apic_spec_rev = 0;
@@ -1321,6 +1330,37 @@ apic_cpu_in_range(int cpu)
 	return (B_TRUE);
 }
 
+boolean_t
+apic_cpu_in_bind_range(int cpu)
+{
+	cpu &= ~IRQ_USER_BOUND;
+
+	return (apic_cpu_in_range(cpu) &&
+	    apic_cpus[cpu].aci_local_id <= apic_intr_max_procid);
+}
+
+/*
+ * Device interrupts must always have a CPU that they can be directed at, so
+ * the last such CPU has to keep its interrupts enabled.
+ */
+boolean_t
+apic_last_bind_cpu(int cpu)
+{
+	int i;
+
+	if (!apic_cpu_in_bind_range(cpu))
+		return (B_FALSE);
+
+	for (i = 0; i < apic_nproc; i++) {
+		if (i != cpu && apic_cpu_in_bind_range(i) &&
+		    (apic_cpus[i].aci_status & APIC_CPU_INTR_ENABLE) != 0) {
+			return (B_FALSE);
+		}
+	}
+
+	return (B_TRUE);
+}
+
 processorid_t
 apic_get_next_bind_cpu(void)
 {
@@ -1332,7 +1372,7 @@ apic_get_next_bind_cpu(void)
 			apic_next_bind_cpu = 0;
 		}
 		i = apic_next_bind_cpu++;
-		if (apic_cpu_in_range(i)) {
+		if (apic_cpu_in_bind_range(i)) {
 			cpuid = i;
 			break;
 		}

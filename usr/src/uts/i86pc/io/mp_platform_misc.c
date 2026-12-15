@@ -29,6 +29,7 @@
 
 /*
  * Copyright (c) 2018, Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -131,7 +132,7 @@ extern	int	apic_int_busy_mark;
 extern	int	apic_int_free_mark;
 extern	int	apic_diff_for_redistribution;
 extern	int	apic_sample_factor_redistribution;
-extern	int	apic_redist_cpu_skip;
+extern	cpuset_t apic_redist_cpu_skip;
 extern	int	apic_num_imbalance;
 extern	int	apic_num_rebind;
 
@@ -1315,8 +1316,8 @@ apic_bind_intr(dev_info_t *dip, int irq, uchar_t ioapicid, uchar_t intin)
 				i++;
 		bind_cpu = stoi(&cptr);
 		/* if specific CPU is bogus, then default to next cpu */
-		if (!apic_cpu_in_range(bind_cpu)) {
-			cmn_err(CE_WARN, "%s: %s=%s: CPU %d not present",
+		if (!apic_cpu_in_bind_range(bind_cpu)) {
+			cmn_err(CE_WARN, "%s: %s=%s: CPU %d not available",
 			    psm_name, prop_name, prop_val, bind_cpu);
 			rc = DDI_PROP_NOT_FOUND;
 		} else {
@@ -1610,7 +1611,7 @@ apic_rebind(apic_irq_t *irq_ptr, int bind_cpu,
 		}
 	}
 	irq_ptr->airq_temp_cpu = (uint32_t)bind_cpu;
-	apic_redist_cpu_skip &= ~(1 << (bind_cpu & ~IRQ_USER_BOUND));
+	CPUSET_DEL(apic_redist_cpu_skip, bind_cpu & ~IRQ_USER_BOUND);
 	return (0);
 }
 
@@ -2011,7 +2012,8 @@ void
 apic_intr_redistribute(void)
 {
 	int busiest_cpu, most_free_cpu;
-	int cpu_free, cpu_busy, max_busy, min_busy;
+	cpuset_t cpu_free, cpu_busy;
+	int max_busy, min_busy;
 	int min_free, diff;
 	int average_busy, cpus_online;
 	int i, busy;
@@ -2021,7 +2023,9 @@ apic_intr_redistribute(void)
 	apic_irq_t *max_busy_irq = NULL;
 
 	busiest_cpu = most_free_cpu = -1;
-	cpu_free = cpu_busy = max_busy = average_busy = 0;
+	CPUSET_ZERO(cpu_free);
+	CPUSET_ZERO(cpu_busy);
+	max_busy = average_busy = 0;
 	min_free = apic_sample_factor_redistribution;
 	cpus_online = 0;
 	/*
@@ -2032,8 +2036,8 @@ apic_intr_redistribute(void)
 	 * we are consistent.
 	 */
 	for (i = 0; i < apic_nproc; i++) {
-		if (apic_cpu_in_range(i) &&
-		    !(apic_redist_cpu_skip & (1 << i)) &&
+		if (apic_cpu_in_bind_range(i) &&
+		    !CPU_IN_SET(apic_redist_cpu_skip, i) &&
 		    (apic_cpus[i].aci_status & APIC_CPU_INTR_ENABLE)) {
 
 			cpu_infop = &apic_cpus[i];
@@ -2044,7 +2048,7 @@ apic_intr_redistribute(void)
 			if (!cpu_infop->aci_temp_bound ||
 			    (cpu_infop->aci_bound + cpu_infop->aci_temp_bound)
 			    == 1) {
-				apic_redist_cpu_skip |= 1 << i;
+				CPUSET_ADD(apic_redist_cpu_skip, i);
 				continue;
 			}
 
@@ -2060,22 +2064,22 @@ apic_intr_redistribute(void)
 				most_free_cpu = i;
 			}
 			if (busy > apic_int_busy_mark) {
-				cpu_busy |= 1 << i;
+				CPUSET_ADD(cpu_busy, i);
 			} else {
-				if (busy < apic_int_free_mark)
-					cpu_free |= 1 << i;
+				if (busy < apic_int_free_mark) {
+					CPUSET_ADD(cpu_free, i);
+				}
 			}
 		}
 	}
-	if ((cpu_busy && cpu_free) ||
+	if ((!CPUSET_ISNULL(cpu_busy) && !CPUSET_ISNULL(cpu_free)) ||
 	    (max_busy >= (min_free + apic_diff_for_redistribution))) {
 
 		apic_num_imbalance++;
 #ifdef	DEBUG
 		if (apic_verbose & APIC_VERBOSE_IOAPIC_FLAG) {
-			prom_printf(
-			    "redistribute busy=%x free=%x max=%x min=%x",
-			    cpu_busy, cpu_free, max_busy, min_free);
+			prom_printf("redistribute max=%x min=%x",
+			    max_busy, min_free);
 		}
 #endif /* DEBUG */
 
@@ -2173,9 +2177,12 @@ apic_intr_redistribute(void)
 			}
 			intr_restore(iflag);
 
-		} else {
-			if (cpu_busy != (1 << busiest_cpu)) {
-				apic_redist_cpu_skip |= 1 << busiest_cpu;
+		} else if (busiest_cpu != -1) {
+			cpuset_t only;
+
+			CPUSET_ONLY(only, busiest_cpu);
+			if (!CPUSET_ISEQUAL(cpu_busy, only)) {
+				CPUSET_ADD(apic_redist_cpu_skip, busiest_cpu);
 				/*
 				 * We leave cpu_skip set so that next time we
 				 * can choose another cpu
@@ -2191,8 +2198,7 @@ apic_intr_redistribute(void)
 		 * apic_int_busy, int_free etc would also need to be
 		 * changed.
 		 */
-		if (apic_redist_cpu_skip)
-			apic_redist_cpu_skip = 0;
+		CPUSET_ZERO(apic_redist_cpu_skip);
 	}
 	for (i = 0; i < apic_nproc; i++) {
 		if (apic_cpu_in_range(i)) {

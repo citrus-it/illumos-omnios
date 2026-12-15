@@ -22,6 +22,7 @@
  * Copyright (c) 1993, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2018 Joyent, Inc.
  * Copyright (c) 2017 by Delphix. All rights reserved.
+ * Copyright 2026 Oxide Computer Company
  */
 /*
  * Copyright (c) 2010, Intel Corporation.
@@ -792,6 +793,8 @@ extern int apic_intr_ops(dev_info_t *dip, ddi_intr_handle_impl_t *hdlp,
     psm_intr_op_t intr_op, int *result);
 extern int apic_state(psm_state_request_t *);
 extern boolean_t apic_cpu_in_range(int cpu);
+extern boolean_t apic_cpu_in_bind_range(int cpu);
+extern boolean_t apic_last_bind_cpu(int cpu);
 extern int apic_check_msi_support();
 extern apic_irq_t *apic_find_irq(dev_info_t *dip, struct intrspec *ispec,
     int type);
@@ -860,6 +863,7 @@ extern int apic_poweroff_method;
 extern int apic_enable_acpi;
 extern int apic_nproc;
 extern int apic_max_nproc;
+extern uint32_t apic_intr_max_procid;
 extern int apic_next_bind_cpu;
 extern int apic_redistribute_sample_interval;
 extern int apic_multi_msi_enable;

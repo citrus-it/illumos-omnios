@@ -26,6 +26,7 @@
  * Copyright 2021 Joyent, Inc.
  * Copyright (c) 2016, 2017 by Delphix. All rights reserved.
  * Copyright 2019 Joshua M. Clulow <josh@sysmgr.org>
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -1671,7 +1672,7 @@ apic_find_cpu(int flag)
 		if (++acid >= apic_nproc) {
 			acid = 0;
 		}
-		if (apic_cpu_in_range(acid) &&
+		if (apic_cpu_in_bind_range(acid) &&
 		    (apic_cpus[acid].aci_status & flag)) {
 			break;
 		}
@@ -1710,6 +1711,13 @@ apic_intrmap_init(int apic_mode)
 		    apic_intrmap_init(apic_mode) == DDI_SUCCESS) {
 
 			apic_vt_ops = psm_vt_ops;
+
+			/*
+			 * With remapping in x2APIC mode, a device interrupt
+			 * can be directed at any local APIC ID.
+			 */
+			if (apic_mode == LOCAL_X2APIC)
+				apic_intr_max_procid = UINT32_MAX - 1;
 
 			/*
 			 * We leverage the interrupt remapping engine to

@@ -30,6 +30,7 @@
  * Copyright 2013 Nexenta Systems, Inc.  All rights reserved.
  * Copyright 2013 Pluribus Networks, Inc.
  * Copyright 2019 Joyent, Inc.
+ * Copyright 2026 Oxide Computer Company
  */
 
 #include <sys/processor.h>
@@ -471,7 +472,7 @@ apix_enable_vector(apix_vector_t *vecp)
 		}
 	}
 	vecp->v_state = APIX_STATE_ENABLED;
-	apic_redist_cpu_skip &= ~(1 << tocpu);
+	CPUSET_DEL(apic_redist_cpu_skip, tocpu);
 
 	lock_clear(&apic_ioapic_lock);
 	intr_restore(iflag);
@@ -1414,8 +1415,8 @@ apix_bind_cpu(dev_info_t *dip)
 				i++;
 		bind_cpu = stoi(&cptr);
 		/* if specific cpu is bogus, then default to cpu 0 */
-		if (bind_cpu >= apic_nproc) {
-			cmn_err(CE_WARN, "apix: %s=%s: CPU %d not present",
+		if (!apic_cpu_in_bind_range(bind_cpu)) {
+			cmn_err(CE_WARN, "apix: %s=%s: CPU %d not available",
 			    prop_name, prop_val, bind_cpu);
 			bind_cpu = 0;
 		} else {

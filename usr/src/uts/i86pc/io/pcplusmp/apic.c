@@ -26,7 +26,7 @@
  * Copyright (c) 2010, Intel Corporation.
  * All rights reserved.
  * Copyright 2019 Joyent, Inc.
- * Copyright 2020 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /*
@@ -783,6 +783,13 @@ apic_disable_intr(processorid_t cpun)
 				return (PSM_FAILURE);
 			}
 		}
+	}
+
+	if ((apic_cpus[cpun].aci_status & APIC_CPU_SUSPEND) == 0 &&
+	    apic_last_bind_cpu(cpun)) {
+		lock_clear(&apic_ioapic_lock);
+		intr_restore(iflag);
+		return (PSM_FAILURE);
 	}
 
 	apic_cpus[cpun].aci_status &= ~APIC_CPU_INTR_ENABLE;
