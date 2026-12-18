@@ -23,7 +23,7 @@
  * Copyright 2019 Joyent, Inc.
  * Copyright (c) 2013, OmniTI Computer Consulting, Inc. All rights reserved.
  * Copyright (c) 2013, 2017 by Delphix. All rights reserved.
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 #ifndef	_INET_TCP_IMPL_H
@@ -94,6 +94,19 @@ extern sock_downcalls_t sock_tcp_downcalls;
 #define	TCPOPT_HEADER_LEN	2
 #define	TCPOPT_MD5_LEN		18
 #define	TCPOPT_REAL_MD5_LEN	(TCPOPT_MD5_LEN + 2)
+
+/*
+ * The number of SACK blocks that can be sent in a segment, leaving room for
+ * the MD5 signature option if it is in use.
+ */
+#define	TCP_SACK_BLK_MAX(tcp)						\
+	((tcp)->tcp_md5sig ?						\
+	MIN((tcp)->tcp_max_sack_blk,					\
+	(int32_t)((TCP_MAX_TCP_OPTIONS_LENGTH - TCPOPT_REAL_MD5_LEN -	\
+	TCPOPT_REAL_SACK_LEN -						\
+	((tcp)->tcp_snd_ts_ok ? TCPOPT_REAL_TS_LEN : 0)) /		\
+	sizeof (sack_blk_t))) :						\
+	(tcp)->tcp_max_sack_blk)
 
 /* Round up the value to the nearest mss. */
 #define	MSS_ROUNDUP(value, mss)		((((value) - 1) / (mss) + 1) * (mss))
