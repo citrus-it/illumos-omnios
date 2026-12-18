@@ -11,7 +11,7 @@
 #
 
 #
-# Copyright 2024 Oxide Computer Company
+# Copyright 2026 Oxide Computer Company
 #
 
 for ip in 127.0.0.1 ::1; do
@@ -23,6 +23,8 @@ for ip in 127.0.0.1 ::1; do
 	delete src $ip dst $ip dport 24137
 	delete src $ip dst $ip dport 24138
 	delete src $ip dst $ip sport 24138
+	delete src $ip dst $ip dport 24139
+	delete src $ip dst $ip sport 24139
 	EOM
 done
 

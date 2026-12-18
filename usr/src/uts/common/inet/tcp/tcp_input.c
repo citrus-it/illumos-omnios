@@ -25,7 +25,7 @@
  * Copyright 2019 Joyent, Inc.
  * Copyright (c) 2014, 2016 by Delphix. All rights reserved.
  * Copyright 2020 OmniOS Community Edition (OmniOSce) Association.
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /* This file contains all TCP input processing functions. */
@@ -2261,9 +2261,11 @@ tcp_ack_mp(tcp_t *tcp)
 		 * Allocate space for TCP + IP headers
 		 * and link-level header
 		 */
-		if (tcp->tcp_snd_sack_ok && tcp->tcp_num_sack_blk > 0) {
-			num_sack_blk = MIN(tcp->tcp_max_sack_blk,
+		if (tcp->tcp_snd_sack_ok) {
+			num_sack_blk = MIN(TCP_SACK_BLK_MAX(tcp),
 			    tcp->tcp_num_sack_blk);
+		}
+		if (num_sack_blk > 0) {
 			sack_opt_len = num_sack_blk * sizeof (sack_blk_t) +
 			    TCPOPT_NOP_LEN * 2 + TCPOPT_HEADER_LEN;
 			total_hdr_len = connp->conn_ht_iphc_len + sack_opt_len;

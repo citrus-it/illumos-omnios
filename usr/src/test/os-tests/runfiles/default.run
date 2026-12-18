@@ -249,10 +249,11 @@ tests = ['minttl', 'minttl_err']
 tests = ['v4mapped']
 
 [/opt/os-tests/tests/tcpsig]
+user = root
 pre_user = root
 post_user = root
 pre = tcpsig_init
-tests = ['tcpsig']
+tests = ['tcpsig', 'tcpsig_sack']
 post = tcpsig_fini
 
 [/opt/os-tests/tests/fifo-tvnsec.32]

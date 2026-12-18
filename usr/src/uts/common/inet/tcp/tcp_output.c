@@ -23,7 +23,7 @@
  * Copyright (c) 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2014, 2017 by Delphix. All rights reserved.
  * Copyright 2020 Joyent, Inc.
- * Copyright 2024 Oxide Computer Company
+ * Copyright 2026 Oxide Computer Company
  */
 
 /* This file contains all TCP output processing functions. */
@@ -369,11 +369,13 @@ data_null:
 	 * the actual segment length when we need to send a segment which
 	 * includes SACK options.
 	 */
-	if (tcp->tcp_snd_sack_ok && tcp->tcp_num_sack_blk > 0) {
+	if (tcp->tcp_snd_sack_ok) {
+		num_sack_blk = MIN(TCP_SACK_BLK_MAX(tcp),
+		    tcp->tcp_num_sack_blk);
+	}
+	if (num_sack_blk > 0) {
 		int32_t	opt_len;
 
-		num_sack_blk = MIN(tcp->tcp_max_sack_blk,
-		    tcp->tcp_num_sack_blk);
 		opt_len = num_sack_blk * sizeof (sack_blk_t) + TCPOPT_NOP_LEN *
 		    2 + TCPOPT_HEADER_LEN;
 		mss = tcp->tcp_mss - opt_len;
@@ -3118,9 +3120,11 @@ tcp_xmit_mp(tcp_t *tcp, mblk_t *mp, int32_t max_to_send, int32_t *offset,
 	 * the actual segment length when we need to send a segment which
 	 * includes SACK options.
 	 */
-	if (tcp->tcp_snd_sack_ok && tcp->tcp_num_sack_blk > 0) {
-		num_sack_blk = MIN(tcp->tcp_max_sack_blk,
+	if (tcp->tcp_snd_sack_ok) {
+		num_sack_blk = MIN(TCP_SACK_BLK_MAX(tcp),
 		    tcp->tcp_num_sack_blk);
+	}
+	if (num_sack_blk > 0) {
 		sack_opt_len = num_sack_blk * sizeof (sack_blk_t) +
 		    TCPOPT_NOP_LEN * 2 + TCPOPT_HEADER_LEN;
 		opt_len += sack_opt_len;

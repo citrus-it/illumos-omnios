@@ -10,10 +10,10 @@
 #
 
 #
-# Copyright 2025 Oxide Computer Company
+# Copyright 2026 Oxide Computer Company
 #
 
-PROGS = tcpsig
+PROGS = tcpsig tcpsig_sack
 SCRIPTS = tcpsig_init tcpsig_fini
 
 ROOTOPTDIR = $(ROOT)/opt/os-tests/tests
@@ -28,6 +28,7 @@ include $(SRC)/cmd/Makefile.ctf
 CSTD = $(CSTD_GNU17)
 CTF_MODE = link
 LDLIBS += -lsocket
+tcpsig_sack := LDLIBS += -ldlpi -lkstat -lmd
 CPPFLAGS += -D_XOPEN_SOURCE=700 -D__EXTENSIONS__
 
 .KEEP_STATE:

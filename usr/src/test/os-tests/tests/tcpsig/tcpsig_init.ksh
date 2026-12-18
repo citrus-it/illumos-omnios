@@ -11,7 +11,7 @@
 #
 
 #
-# Copyright 2024 Oxide Computer Company
+# Copyright 2026 Oxide Computer Company
 #
 
 AUTHSTR="I want a biscuit, yes, twice cooked!"
@@ -29,6 +29,9 @@ for ip in 127.0.0.1 ::1; do
 	add src $ip dst $ip dport 24137 authalg md5 authstring "$AUTHSTR"
 	# Inbound entry only
 	add src $ip dst $ip sport 24138 authalg md5 authstring "$AUTHSTR"
+	# A matching pair for tcpsig_sack
+	add src $ip dst $ip dport 24139 authalg md5 authstring "$AUTHSTR"
+	add src $ip dst $ip sport 24139 authalg md5 authstring "$AUTHSTR"
 	EOM
 done
 

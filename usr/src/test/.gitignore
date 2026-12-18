@@ -261,6 +261,7 @@ os-tests/tests/sockfs/sockpair
 os-tests/tests/spoof-ras/spoof-ras
 os-tests/tests/stress/dladm-kstat
 os-tests/tests/tcpsig/tcpsig
+os-tests/tests/tcpsig/tcpsig_sack
 os-tests/tests/timer/timer_limit
 os-tests/tests/uccid/atrparse
 os-tests/tests/uccid/excl-badread
