@@ -2671,7 +2671,7 @@ void
 pcie_disable_errors(dev_info_t *dip)
 {
 	pcie_bus_t	*bus_p = PCIE_DIP2BUS(dip);
-	uint16_t	device_ctl;
+	uint16_t	reg16;
 	uint32_t	aer_reg;
 
 	if (!PCIE_IS_PCIE(bus_p))
@@ -2680,9 +2680,9 @@ pcie_disable_errors(dev_info_t *dip)
 	/*
 	 * Disable PCI-Express Baseline Error Handling
 	 */
-	device_ctl = PCIE_CAP_GET(16, bus_p, PCIE_DEVCTL);
-	device_ctl &= ~PCIE_DEVCTL_ERR_MASK;
-	PCIE_CAP_PUT(16, bus_p, PCIE_DEVCTL, device_ctl);
+	reg16 = PCIE_CAP_GET(16, bus_p, PCIE_DEVCTL);
+	reg16 &= ~PCIE_DEVCTL_ERR_MASK;
+	PCIE_CAP_PUT(16, bus_p, PCIE_DEVCTL, reg16);
 
 	/*
 	 * Disable PCI-Express Advanced Error Handling if Exists
@@ -2720,18 +2720,18 @@ root:
 		return;
 
 	if (!pcie_serr_disable_flag) {
-		device_ctl = PCIE_CAP_GET(16, bus_p, PCIE_ROOTCTL);
-		device_ctl &= ~PCIE_ROOT_SYS_ERR;
-		PCIE_CAP_PUT(16, bus_p, PCIE_ROOTCTL, device_ctl);
+		reg16 = PCIE_CAP_GET(16, bus_p, PCIE_ROOTCTL);
+		reg16 &= ~PCIE_ROOT_SYS_ERR;
+		PCIE_CAP_PUT(16, bus_p, PCIE_ROOTCTL, reg16);
 	}
 
 	if (!PCIE_HAS_AER(bus_p))
 		return;
 
-	if ((device_ctl = PCIE_CAP_GET(16, bus_p, PCIE_AER_RE_CMD)) !=
+	if ((reg16 = PCIE_AER_GET(16, bus_p, PCIE_AER_RE_CMD)) !=
 	    PCI_CAP_EINVAL16) {
-		device_ctl &= ~pcie_root_error_cmd_default;
-		PCIE_CAP_PUT(16, bus_p, PCIE_AER_RE_CMD, device_ctl);
+		reg16 &= ~pcie_root_error_cmd_default;
+		PCIE_AER_PUT(16, bus_p, PCIE_AER_RE_CMD, reg16);
 	}
 }
 
