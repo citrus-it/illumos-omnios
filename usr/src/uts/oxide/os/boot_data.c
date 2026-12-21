@@ -27,6 +27,7 @@
 #include <sys/sunddi.h>
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/kmem.h>
 #include <sys/boot_data.h>
 #include <sys/apic_common.h>
 #include <sys/modctl.h>
@@ -459,11 +460,58 @@ genunix_set_tunables(void)
 	smt_boot_disable = 0;
 }
 
+static const char *
+boot_stage_name(boot_stage_t stage)
+{
+	switch (stage) {
+	case BOOT_STAGE_START:
+		return ("START");
+	case BOOT_STAGE_MLSETUP:
+		return ("MLSETUP");
+	case BOOT_STAGE_ZEN_FABRIC_TOPO_INIT:
+		return ("ZEN_FABRIC_TOPO_INIT");
+	case BOOT_STAGE_ZEN_CCX_INIT:
+		return ("ZEN_CCX_INIT");
+	case BOOT_STAGE_ZEN_RAS_INIT:
+		return ("ZEN_RAS_INIT");
+	case BOOT_STAGE_STARTUP:
+		return ("STARTUP");
+	case BOOT_STAGE_STARTUP_KMEM:
+		return ("STARTUP_KMEM");
+	case BOOT_STAGE_STARTUP_VM:
+		return ("STARTUP_VM");
+	case BOOT_STAGE_STARTUP_TSC:
+		return ("STARTUP_TSC");
+	case BOOT_STAGE_ZEN_FABRIC_INIT:
+		return ("ZEN_FABRIC_INIT");
+	case BOOT_STAGE_PCIE_INIT:
+		return ("PCIE_INIT");
+	case BOOT_STAGE_HOTPLUG_INIT:
+		return ("HOTPLUG_INIT");
+	case BOOT_STAGE_SMAP:
+		return ("SMAP");
+	case BOOT_STAGE_MODULES:
+		return ("MODULES");
+	case BOOT_STAGE_STARTUP_END:
+		return ("STARTUP_END");
+	case BOOT_STAGE_STARTUP_POST:
+		return ("STARTUP_POST");
+	case BOOT_STAGE_STARTUP_AP:
+		return ("STARTUP_AP");
+	case BOOT_STAGE_ZEN_FABRIC_INIT_POSTAP:
+		return ("ZEN_FABRIC_INIT_POSTAP");
+	case BOOT_STAGE_COMPLETE_AP:
+		return ("COMPLETE_AP");
+	}
+	return ("<UNKNOWN>");
+}
+
 /*
  * As we reach certain phases of boot we want to make this observable
  * externally. We do this in a number of ways:
  *
- * - In early boot, if "prom_debug" is set, print a message to the console;
+ * - Print a message to the console if the boot is verbose, and record it in
+ *   the kernel log once that is available;
  * - Send an IPCC "BootStage" message down to the service processor to it can
  *   record the event somewhere (most likely in a ring buffer);
  * - Toggle a debug GPIO (if the platform has one);
@@ -472,11 +520,12 @@ genunix_set_tunables(void)
 void
 oxide_report_boot_stage(boot_stage_t stage)
 {
-	extern int standalone;
+	const char *name = boot_stage_name(stage);
 
-	if (standalone != 0) {
-		EB_DBGMSG("BOOT STAGE 0x%x\n", stage);
-	}
+	if (genunix_is_loaded() && kmem_ready != 0)
+		cmn_err(CE_CONT, "?Boot stage 0x%x (%s)\n", stage, name);
+	else if ((boothowto & RB_VERBOSE) != 0)
+		eb_printf("Boot stage 0x%x (%s)\n", stage, name);
 
 	(void) kernel_ipcc_bootstage(BOOT_STAGE_VERSION, (uint64_t)stage);
 	zen_fabric_debug_signal();

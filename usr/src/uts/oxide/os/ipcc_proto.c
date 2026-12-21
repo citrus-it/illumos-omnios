@@ -1310,7 +1310,7 @@ ipcc_cmd_str(ipcc_hss_cmd_t cmd)
  *
  * ipcc_command() is a simpler wrapper around ipcc_command_locked() for the
  * case where no reply data is expected. It also takes care of acquiring and
- * releasing the channel.
+ * releasing the channel, and of setting any channel flags that it is given.
  */
 static int
 ipcc_command_locked(const ipcc_ops_t *ops, void *arg,
@@ -1489,7 +1489,9 @@ reread:
 		LOG("Error decoding COBS frame\n");
 		goto resend;
 	}
-	LOGHEX("      IN", ipcc_in_msg, msgl);
+	if ((ipcc_channel_flags & IPCC_CHAN_QUIET) == 0) {
+		LOGHEX("      IN", ipcc_in_msg, msgl);
+	}
 	if (msgl < IPCC_MIN_MESSAGE_SIZE) {
 		LOG("Short message received - 0x%lx byte(s)\n", msgl);
 		goto resend;
@@ -1749,12 +1751,13 @@ ipcc_sp_interrupt(const ipcc_ops_t *ops, void *arg)
 static int
 ipcc_command(const ipcc_ops_t *ops, void *arg,
     ipcc_hss_cmd_t cmd, ipcc_sp_cmd_t expected_rcmd,
-    uint8_t *dataout, size_t dataoutl)
+    uint8_t *dataout, size_t dataoutl, ipcc_channel_flag_t flags)
 {
 	int err;
 
 	if ((err = ipcc_acquire_channel(ops, arg)) != 0)
 		return (err);
+	ipcc_channel_setflags(flags);
 	err = ipcc_command_locked(ops, arg, cmd, expected_rcmd,
 	    dataout, dataoutl, NULL, NULL);
 	ipcc_release_channel(ops, arg, true);
@@ -1778,14 +1781,15 @@ ipcc_reboot(const ipcc_ops_t *ops, void *arg)
 	 */
 	ipcc_multithreaded = false;
 	ipcc_channel_active = false;
-	return (ipcc_command(ops, arg, IPCC_HSS_REBOOT, IPCC_SP_NONE, NULL, 0));
+	return (ipcc_command(ops, arg, IPCC_HSS_REBOOT, IPCC_SP_NONE,
+	    NULL, 0, 0));
 }
 
 int
 ipcc_poweroff(const ipcc_ops_t *ops, void *arg)
 {
 	return (ipcc_command(ops, arg, IPCC_HSS_POWEROFF, IPCC_SP_NONE,
-	    NULL, 0));
+	    NULL, 0, 0));
 }
 
 int
@@ -1802,14 +1806,14 @@ ipcc_panic(const ipcc_ops_t *ops, void *arg, uint8_t *data, size_t datal)
 	ipcc_multithreaded = false;
 	ipcc_channel_active = false;
 	return (ipcc_command(ops, arg, IPCC_HSS_PANIC, IPCC_SP_ACK,
-	    data, datal));
+	    data, datal, 0));
 }
 
 int
 ipcc_ackstart(const ipcc_ops_t *ops, void *arg)
 {
 	return (ipcc_command(ops, arg, IPCC_HSS_ACKSTART, IPCC_SP_ACK,
-	    NULL, 0));
+	    NULL, 0, 0));
 }
 
 int
@@ -1823,7 +1827,7 @@ ipcc_bootstage(const ipcc_ops_t *ops, void *arg, uint64_t version,
 	ipcc_encode_bytes((uint8_t *)&stage, sizeof (stage), data, &off);
 
 	return (ipcc_command(ops, arg, IPCC_HSS_BOOTSTAGE, IPCC_SP_ACK,
-	    data, off));
+	    data, off, IPCC_CHAN_QUIET));
 }
 
 int
