@@ -23,6 +23,10 @@
  * Use is subject to license terms.
  */
 
+/*
+ * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
+ */
+
 
 #include <sys/time.h>
 #include <stdio.h>
@@ -206,7 +210,8 @@ main(int argc, char *argv[])
 		    "\t-N count  number of samples, default unlimited\n"
 		    "\t-D\t  enable debug mode\n"
 		    "\t-e\t  follow exec(2), and execve(2)\n"
-		    "\t-f\t  follow fork(2), fork1(2), and vfork(2)\n"
+		    "\t-f\t  follow fork(2), fork1(2), vfork(2), and "
+		    "posix_spawn(3C)\n"
 		    "\t-h\t  print extended usage information\n"
 		    "\t-n\t  suppress titles\n"
 		    "\t-t\t  include virtualized %s register\n"
@@ -509,6 +514,12 @@ pexec(pctx_t *pctx, pid_t pid, id_t lwpid, char *name, void *arg)
 		if (now < mstimestamp(hrt))
 			now = mstimestamp(hrt);
 	} while (cpc_setgrp_nextset(state->accum) != start);
+
+	/*
+	 * A spawned process has no samples from a previous program image.
+	 */
+	if (now == 0.0)
+		now = mstimestamp(0);
 
 	print_exec(now, pid, name);
 

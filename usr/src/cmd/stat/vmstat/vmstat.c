@@ -13,6 +13,7 @@
 
 /*
  * Copyright (c) 2018, Joyent, Inc.
+ * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
 
 #include <stdio.h>
@@ -459,6 +460,7 @@ dosum(struct sys_snapshot *ss)
 	sum_out("pages freed by the clock daemon", &ss->ss_agg_vm, "dfree");
 	sum_out("forks", &ss->ss_agg_sys, "sysfork");
 	sum_out("vforks", &ss->ss_agg_sys, "sysvfork");
+	sum_out("spawns", &ss->ss_agg_sys, "sysspawn");
 	sum_out("execs", &ss->ss_agg_sys, "sysexec");
 	sum_out("cpu context switches", &ss->ss_agg_sys, "pswitch");
 	sum_out("device interrupts", &ss->ss_agg_sys, "intr");

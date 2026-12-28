@@ -25,6 +25,10 @@
  */
 
 /*
+ * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
+ */
+
+/*
  * This file contains a set of generic routines for periodically
  * sampling the state of another process, or tree of processes.
  *
@@ -36,6 +40,7 @@
 #include <sys/time.h>
 #include <libproc.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
@@ -65,6 +70,7 @@ struct __pctx {
 	int created;
 	int sigblocked;
 	int terminate;
+	bool spawned;
 	sigset_t savedset;
 	cpc_t *cpc;
 };
@@ -320,11 +326,13 @@ pctx_set_events(pctx_t *pctx, ...)
 	if ((uintptr_t)pctx->fork != (uintptr_t)default_void) {
 		(void) Psysexit(pctx->Pr, SYS_vfork, 1);
 		(void) Psysexit(pctx->Pr, SYS_forksys, 1);
+		(void) Psysexit(pctx->Pr, SYS_spawn, 1);
 		if (Psetflags(pctx->Pr, PR_FORK) == -1)
 			error = -1;
 	} else {
 		(void) Psysexit(pctx->Pr, SYS_vfork, 0);
 		(void) Psysexit(pctx->Pr, SYS_forksys, 0);
+		(void) Psysexit(pctx->Pr, SYS_spawn, 0);
 		if (Punsetflags(pctx->Pr, PR_FORK) == -1)
 			error = -1;
 	}
@@ -517,6 +525,46 @@ msdiff(struct timeval *tva, struct timeval *tvb)
 	return ((uint_t)(sdiff * MILLISEC + udiff / MILLISEC));
 }
 
+/*
+ * Deliver the exec event. The caller must have called pctx_begin_syscalls().
+ */
+static int
+pctx_exec_event(pctx_t *pctx, pid_t pid, id_t lwpid)
+{
+	psinfo_t psinfo;
+
+	(void) memcpy(&psinfo, Ppsinfo(pctx->Pr), sizeof (psinfo));
+	proc_unctrl_psinfo(&psinfo);
+	return (pctx->exec(pctx, pid, lwpid, psinfo.pr_psargs, pctx->uarg));
+}
+
+/*
+ * A child created by spawn(2) is captured after it has exec'd, so the exit
+ * from that exec is never seen by the event loop in pctx_run(). Deliver the
+ * exec event here, with the same result that the event loop would produce.
+ * Returns the new value for "running" in pctx_run().
+ */
+static int
+pctx_spawn_exec(pctx_t *pctx, pid_t pid)
+{
+	id_t lwpid = Pstatus(pctx->Pr)->pr_lwp.pr_lwpid;
+	int ret;
+
+	if ((uintptr_t)pctx->exec == (uintptr_t)default_int) {
+		if ((uintptr_t)pctx->init_lwp == (uintptr_t)default_int &&
+		    (uintptr_t)pctx->fini_lwp == (uintptr_t)default_int) {
+			return (1);
+		}
+		return (0);
+	}
+
+	pctx_begin_syscalls(pctx);
+	ret = pctx_exec_event(pctx, pid, lwpid);
+	pctx_end_syscalls(pctx);
+
+	return (ret == 0 ? 1 : -1);
+}
+
 int
 pctx_run(
 	pctx_t *pctx,
@@ -529,7 +577,6 @@ pctx_run(
 	uint_t mswait = 0;
 	int running = 1;
 	const pstatus_t *pstatus;
-	psinfo_t psinfo;
 	void (*sigsaved)();
 	id_t lwpid;
 	pid_t pid = Pstatus(pctx->Pr)->pr_pid;
@@ -544,6 +591,12 @@ pctx_run(
 	 * Casually discard any knowledge of the children we create
 	 */
 	sigsaved = signal(SIGCHLD, SIG_IGN);
+
+	if (pctx->spawned) {
+		pctx->spawned = false;
+		if ((running = pctx_spawn_exec(pctx, pid)) != 1)
+			goto bailout;
+	}
 
 	/*
 	 * Since we've just "discovered" this process which might have
@@ -729,12 +782,8 @@ checkstate:
 					running = 0;
 					break;
 				}
-				(void) memcpy(&psinfo,
-				    Ppsinfo(pctx->Pr), sizeof (psinfo));
-				proc_unctrl_psinfo(&psinfo);
 				pctx_begin_syscalls(pctx);
-				if (pctx->exec(pctx, pid, lwpid,
-				    psinfo.pr_psargs, pctx->uarg) != 0)
+				if (pctx_exec_event(pctx, pid, lwpid) != 0)
 					running = -1;
 				if (running == 1 && pctx->init_lwp(pctx,
 				    pid, 1, pctx->uarg) != 0)
@@ -756,22 +805,27 @@ checkstate:
 				break;
 			case SYS_vfork:
 			case SYS_forksys:
+			case SYS_spawn:
 				if (pstatus->pr_lwp.pr_errno)
 					break;
 				(void) fflush(NULL);
 				switch (fork1()) {
 					pid_t ppid;
 					int wascreated;
+					bool spawned;
 					pctx_sysc_forkfn_t *forkfn;
 				case 0:
 					ppid = pid;
 					pid = pstatus->pr_lwp.pr_rval1;
 					wascreated = pctx->created;
+					spawned = pstatus->pr_lwp.pr_what ==
+					    SYS_spawn;
 					forkfn = pctx->fork;
 					pctx_free(pctx);
 					pctx = pctx_capture(pid, pctx->uarg,
 					    pctx->verbose, pctx->errfn);
 					if (pctx != NULL) {
+						pctx->spawned = spawned;
 						if (wascreated) {
 							/*
 							 * Set kill on last

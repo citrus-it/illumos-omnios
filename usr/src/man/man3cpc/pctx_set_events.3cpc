@@ -1,9 +1,10 @@
 '\" te
 .\" Copyright (C) 2003, Sun Microsystems, Inc. All Rights Reserved.
+.\" Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
 .\" The contents of this file are subject to the terms of the Common Development and Distribution License (the "License").  You may not use this file except in compliance with the License.
 .\" You can obtain a copy of the license at usr/src/OPENSOLARIS.LICENSE or http://www.opensolaris.org/os/licensing.  See the License for the specific language governing permissions and limitations under the License.
 .\" When distributing Covered Code, include this CDDL HEADER in each file and include the License file at usr/src/OPENSOLARIS.LICENSE.  If applicable, add the following below this CDDL HEADER, with the fields enclosed by brackets "[]" replaced with your own identifying information: Portions Copyright [yyyy] [name of copyright owner]
-.TH PCTX_SET_EVENTS 3CPC "May 13, 2003"
+.TH PCTX_SET_EVENTS 3CPC "December 28, 2026"
 .SH NAME
 pctx_set_events \- associate callbacks with process events
 .SH SYNOPSIS
@@ -116,6 +117,14 @@ _
 Only invoked if the \fBfork()\fR system call succeeded.
 T}
 _
+\fBposix_spawn\fR	\fIfork\fR	T{
+Only invoked if the child was created.
+T}
+	\fIexec\fR	T{
+Invoked for the child when the \fIfork\fR handler calls \fBpctx_run\fR(\|).
+T}
+	\fIinit_lwp\fR	Invoked on lwp 1 of the child.
+_
 \fBexit\fR	\fIfini_lwp\fR	Invoked on all lwps in the process.
 	\fIexit\fR	Invoked on the exiting lwp.
 .TE
@@ -195,6 +204,7 @@ MT-Level	Unsafe
 .BR fork (2),
 .BR fork1 (2),
 .BR vfork (2),
+.BR posix_spawn (3C),
 .BR cpc (3CPC),
 .BR libpctx (3LIB),
 .BR proc (5),

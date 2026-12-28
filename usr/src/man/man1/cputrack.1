@@ -1,10 +1,11 @@
 '\" te
 .\" Copyright (c) 2004, Sun Microsystems, Inc.
 .\" Copyright 2025 Oxide Computer Company
+.\" Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
 .\" The contents of this file are subject to the terms of the Common Development and Distribution License (the "License").  You may not use this file except in compliance with the License.
 .\" You can obtain a copy of the license at usr/src/OPENSOLARIS.LICENSE or http://www.opensolaris.org/os/licensing.  See the License for the specific language governing permissions and limitations under the License.
 .\" When distributing Covered Code, include this CDDL HEADER in each file and include the License file at usr/src/OPENSOLARIS.LICENSE.  If applicable, add the following below this CDDL HEADER, with the fields enclosed by brackets "[]" replaced with your own identifying information: Portions Copyright [yyyy] [name of copyright owner]
-.TH CPUTRACK 1 "January 17, 2025"
+.TH CPUTRACK 1 "December 28, 2026"
 .SH NAME
 cputrack \- monitor process and LWP behavior using CPU performance counters
 .SH SYNOPSIS
@@ -101,8 +102,8 @@ Follows all \fBexec\fR(2), or \fBexecve\fR(2) system calls.
 \fB\fB-f\fR\fR
 .ad
 .RS 16n
-Follows all children created by \fBfork\fR(2), \fBfork1\fR(2), or
-\fBvfork\fR(2) system calls.
+Follows all children created by \fBfork\fR(2), \fBfork1\fR(2),
+\fBvfork\fR(2), or \fBposix_spawn\fR(3C).
 .RE
 
 .sp
@@ -413,6 +414,7 @@ Interface Stability	Evolving
 .BR setuid (2),
 .BR vfork (2),
 .BR gethrtime (3C),
+.BR posix_spawn (3C),
 .BR strtoll (3C),
 .BR cpc (3CPC),
 .BR cpc_bind_pctx (3CPC),

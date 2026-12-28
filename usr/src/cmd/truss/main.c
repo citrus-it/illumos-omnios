@@ -23,6 +23,7 @@
  * Copyright (c) 1989, 2010, Oracle and/or its affiliates. All rights reserved.
  * Copyright 2015, Joyent, Inc.
  * Copyright 2026 Oxide Computer Company
+ * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
 
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T	*/
@@ -1521,6 +1522,7 @@ out:
 			clear_breakpoints();
 			(void) Psysexit(Proc, SYS_vfork, FALSE);
 			(void) Psysexit(Proc, SYS_forksys, FALSE);
+			(void) Psysexit(Proc, SYS_spawn, FALSE);
 			(void) Punsetflags(Proc, PR_FORK);
 			Psync(Proc);
 			fflag = 0;

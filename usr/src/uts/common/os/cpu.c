@@ -23,6 +23,7 @@
  * Copyright (c) 2012 by Delphix. All rights reserved.
  * Copyright 2019 Joyent, Inc.
  * Copyright 2026 Oxide Computer Company
+ * Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
  */
 
 /*
@@ -3504,7 +3505,11 @@ cpu_stat_ks_update(kstat_t *ksp, int rw)
 	cso->cpu_sysinfo.sysread	= CPU_STATS(cp, sys.sysread);
 	cso->cpu_sysinfo.syswrite	= CPU_STATS(cp, sys.syswrite);
 	cso->cpu_sysinfo.sysfork	= CPU_STATS(cp, sys.sysfork);
-	cso->cpu_sysinfo.sysvfork	= CPU_STATS(cp, sys.sysvfork);
+	/*
+	 * cpu_sysinfo_t has no member for spawns, so count them as vforks.
+	 */
+	cso->cpu_sysinfo.sysvfork	= CPU_STATS(cp, sys.sysvfork) +
+	    CPU_STATS(cp, sys.sysspawn);
 	cso->cpu_sysinfo.sysexec	= CPU_STATS(cp, sys.sysexec);
 	cso->cpu_sysinfo.readch		= CPU_STATS(cp, sys.readch);
 	cso->cpu_sysinfo.writech	= CPU_STATS(cp, sys.writech);

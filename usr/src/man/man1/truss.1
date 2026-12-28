@@ -1,10 +1,11 @@
 '\" te
 .\" Copyright (c) 2007, Sun Microsystems, Inc. All Rights Reserved.
 .\" Copyright 1989 AT&T
+.\" Copyright 2026 OmniOS Community Edition (OmniOSce) Association.
 .\" The contents of this file are subject to the terms of the Common Development and Distribution License (the "License").  You may not use this file except in compliance with the License.
 .\" You can obtain a copy of the license at usr/src/OPENSOLARIS.LICENSE or http://www.opensolaris.org/os/licensing.  See the License for the specific language governing permissions and limitations under the License.
 .\" When distributing Covered Code, include this CDDL HEADER in each file and include the License file at usr/src/OPENSOLARIS.LICENSE.  If applicable, add the following below this CDDL HEADER, with the fields enclosed by brackets "[]" replaced with your own identifying information: Portions Copyright [yyyy] [name of copyright owner]
-.TH TRUSS 1 "Jul 31, 2004"
+.TH TRUSS 1 "December 28, 2026"
 .SH NAME
 truss \- trace system calls and signals
 .SH SYNOPSIS
@@ -133,7 +134,8 @@ the system call.
 .ad
 .sp .6
 .RS 4n
-Follows all children created by \fBfork()\fR or \fBvfork()\fR and includes
+Follows all children created by \fBfork()\fR, \fBvfork()\fR, or
+\fBposix_spawn()\fR and includes
 their signals, faults, and system calls in the trace output. Normally, only the
 first-level command or process is traced. When \fB-f\fR is specified, the
 process-id is included with each line of trace output to indicate which process
@@ -626,6 +628,7 @@ Process files
 .BR write (2),
 .BR Intro (3),
 .BR ctime (3C),
+.BR posix_spawn (3C),
 .BR signal.h (3HEAD),
 .BR proc (5),
 .BR attributes (7),
